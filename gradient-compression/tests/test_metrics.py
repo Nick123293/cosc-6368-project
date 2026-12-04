@@ -1,6 +1,9 @@
+import gc
 import math
+import time
 
 import pytest
+import torch
 
 from distributed_training import (
     ClassificationStats,
@@ -8,6 +11,7 @@ from distributed_training import (
     ConvergenceTracker,
     ErrorStats,
     ExperimentConfig,
+    PhaseTimer,
     compare_runtime,
 )
 
@@ -79,6 +83,35 @@ def test_communication_counters_and_all_transmitted_bytes():
     assert values["effective_bits_per_element"] == pytest.approx(8 * 48 / 64)
     assert values["logical_bytes"] == 48
     assert values["estimated_aggregate_bytes"] == 96
+
+
+@pytest.mark.parametrize("device_type,has_pinned_counter", [("cpu", False), ("cuda", False), ("cuda", True)])
+def test_batch_loading_profiles_host_timing_and_pinned_allocation(device_type, has_pinned_counter, monkeypatch):
+    wall_times = iter([1_000_000_000, 1_250_000_000, 1_500_000_000, 2_000_000_000])
+    thread_times = iter([3_000_000_000, 3_500_000_000])
+    pinned_totals = iter([12_500, 112_500])
+    callbacks = []
+    monkeypatch.setattr(time, "perf_counter_ns", lambda: next(wall_times))
+    monkeypatch.setattr(time, "thread_time_ns", lambda: next(thread_times))
+    monkeypatch.setattr(gc, "callbacks", callbacks)
+
+    def pinned_host_stats():
+        assert device_type == "cuda"
+        return {"host_alloc_time.total": next(pinned_totals)} if has_pinned_counter else {}
+
+    monkeypatch.setattr(torch.cuda.memory, "host_memory_stats", pinned_host_stats, raising=False)
+    timer = PhaseTimer(torch.device(device_type), detailed=True)
+
+    with timer.measure_batch_loading():
+        (callback,) = callbacks
+        callback("start", {"generation": 0})
+        callback("stop", {"generation": 0})
+
+    assert not callbacks
+    expected = {"data_loading": 1.0, "data_loading_thread_cpu": 0.5, "data_loading_gc": 0.25}
+    if has_pinned_counter:
+        expected["data_loading_pinned_alloc"] = 0.1
+    assert timer.to_dict() == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(

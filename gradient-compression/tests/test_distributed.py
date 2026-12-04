@@ -18,7 +18,9 @@ from distributed_training import (
     create_eval_loader,
     create_train_loader,
     load_results,
+    load_step_metrics,
     run_experiment,
+    run_experiments,
 )
 
 
@@ -100,12 +102,15 @@ def _all_gather(tensor, world_size):
     return received
 
 
-def _decode_nibbles(payload, scales, num_elements, bucket_size):
+def _decode_fixed_width(payload, scales, num_elements, bucket_size, encoding):
     payload_bytes = payload.tolist()
     decoded = []
     for element in range(num_elements):
-        nibble = (payload_bytes[element // 2] >> (4 * (element % 2))) & 15
-        signed_index = nibble - 16 if nibble >= 8 else nibble
+        if encoding == "packed":
+            nibble = (payload_bytes[element // 2] >> (4 * (element % 2))) & 15
+            signed_index = nibble - 16 if nibble >= 8 else nibble
+        else:
+            signed_index = payload_bytes[element]
         decoded.append(float(scales[element // bucket_size]) * signed_index / 7)
     return scales.new_tensor(decoded)
 
@@ -130,12 +135,14 @@ def _check_partitions(config, rank, world_size, device):
     torch.testing.assert_close(evaluated, torch.arange(rank, len(dataset), world_size))
 
 
-def _check_compressed_aggregation(config, model, local_gradient, rank, world_size, reference):
+def _check_compressed_aggregation(
+    config, model, local_gradient, rank, world_size, reference, encoding, fp32_collectives,
+):
     compressed = replace(
         config,
         synchronization="compressed_allgather",
         compression="qsgd",
-        encoding="packed",
+        encoding=encoding,
         normalization="max",
         quantization_levels=7,
         quantization_bits=4,
@@ -148,21 +155,33 @@ def _check_compressed_aggregation(config, model, local_gradient, rank, world_siz
 
     result = synchronizer.synchronize(step=1)
 
-    assert len(recorder.packets) == 1
-    packet = recorder.packets[0]
-    payloads = _all_gather(packet.payload, world_size)
-    scales = _all_gather(packet.scales, world_size)
-    reconstructed = torch.stack(
-        [_decode_nibbles(payload, scale, 5, 3) for payload, scale in zip(payloads, scales)]
-    )
+    assert [packet.num_elements for packet in recorder.packets] == [4, 1]
+    expected_payload_bytes = [2, 1] if encoding == "packed" else [4, 1]
+    assert [packet.payload_bytes for packet in recorder.packets] == expected_payload_bytes
+    reconstructed_buckets = []
+    for packet in recorder.packets:
+        payloads = _all_gather(packet.payload, world_size)
+        scales = _all_gather(packet.scales, world_size)
+        reconstructed_buckets.append(torch.stack([
+            _decode_fixed_width(payload, scale, packet.num_elements, 3, encoding)
+            for payload, scale in zip(payloads, scales)
+        ]))
+    reconstructed = torch.cat(reconstructed_buckets, dim=1)
     compressed_reference = reconstructed.mean(dim=0).view_as(reference)
     torch.testing.assert_close(model.weight.grad, compressed_reference)
-    assert result.communication.rounds == 1
-    assert result.communication.collective_calls == 2
-    assert result.communication.normalization_bytes == 2 * 4
-    assert result.communication.payload_bytes == 3
-    assert result.communication.original_bytes == 5 * 4
-    assert result.communication.diagnostic_collective_calls == 0
+    communication = result.communication
+    assert communication.rounds == 1
+    assert communication.collective_calls == fp32_collectives == len(recorder.packets)
+    assert communication.communicated_tensors == communication.collective_calls
+    assert communication.normalization_bytes == 3 * 4
+    assert communication.payload_bytes == sum(expected_payload_bytes)
+    assert communication.original_bytes == 5 * 4
+    assert communication.metadata_bytes == communication.padding_bytes == 0
+    encoded_bytes = sum(expected_payload_bytes) + 3 * 4
+    assert communication.encoded_total_bytes == encoded_bytes
+    assert communication.logical_bytes == world_size * encoded_bytes
+    assert communication.estimated_aggregate_bytes == world_size * (world_size - 1) * encoded_bytes
+    assert communication.diagnostic_collective_calls == 0
 
     diagnostic = replace(compressed, mode="diagnostic", gradient_error="both", per_layer_error=True)
     diagnostic_sync = GradientSynchronizer(diagnostic, model.named_parameters(), rank, world_size)
@@ -277,7 +296,16 @@ def _distributed_checks(rank, world_size, rendezvous, backend):
         assert measured.communication.rounds == 1
         assert measured.communication.collective_calls == 3
 
-        _check_compressed_aggregation(config, model, local_gradient, rank, world_size, reference)
+        bucketed_gather = replace(config, synchronization="fp32_allgather", communication_bucket_bytes=16)
+        model.weight.grad = local_gradient.clone()
+        synchronizer = GradientSynchronizer(bucketed_gather, model.named_parameters(), rank, world_size)
+        measured = synchronizer.synchronize(step=1)
+        torch.testing.assert_close(model.weight.grad, reference)
+        for encoding in ("packed", "integer"):
+            _check_compressed_aggregation(
+                bucketed_gather, model, local_gradient, rank, world_size, reference,
+                encoding, measured.communication.collective_calls,
+            )
         _check_variable_length_metadata(config, model, rank, world_size)
     finally:
         dist.destroy_process_group()
@@ -326,7 +354,7 @@ def test_gloo_training_matches_equivalent_global_batch_and_stops_on_target(tmp_p
     }
 
 
-def test_single_device_compressed_training_records_no_collectives(tmp_path):
+def test_single_device_diagnostics_have_separate_benchmark_trials(tmp_path):
     config = ExperimentConfig(
         dataset="synthetic",
         device="cpu",
@@ -341,16 +369,69 @@ def test_single_device_compressed_training_records_no_collectives(tmp_path):
         synchronization="compressed_allgather",
         mode="diagnostic",
         gradient_error="both",
+        gradient_error_frequency=2,
+        per_layer_error=True,
+        detailed_timing=True,
+        step_metrics=True,
+        profile_data_loading=True,
+        step_metrics_format="csv",
+        repetitions=2,
         output_file=tmp_path / "experiments.json",
     )
 
-    result = run_experiment(config)
+    results = run_experiments([config], order_seed=42, benchmark_diagnostics=True)
 
-    assert result["status"] == "completed"
-    assert result["summary"]["optimizer_steps"] == 3
-    assert result["summary"]["samples_processed"] == 12
-    communication = result["communication_metrics"]
-    assert communication["rounds"] == 3
-    assert communication["collective_calls"] == 0
-    assert communication["diagnostic_collective_calls"] == 0
-    assert communication["logical_bytes"] == 0
+    by_trial = {(result["configuration"]["mode"], result["repetition"]): result for result in results}
+    expected_trials = {
+        (mode, repetition) for mode in ("diagnostic", "benchmark") for repetition in range(config.repetitions)
+    }
+    assert len(results) == len(expected_trials)
+    assert set(by_trial) == expected_trials
+    assert {result["experiment_id"] for result in load_results(config.output_file)} == {
+        result["experiment_id"] for result in results
+    }
+
+    for repetition in range(config.repetitions):
+        diagnostic = by_trial["diagnostic", repetition]
+        benchmark = by_trial["benchmark", repetition]
+        assert benchmark["configuration"] == diagnostic["configuration"] | {
+            "mode": "benchmark",
+            "gradient_error": "none",
+            "gradient_error_frequency": 1,
+            "per_layer_error": False,
+            "detailed_timing": False,
+            "step_metrics": False,
+            "profile_data_loading": False,
+            "step_metrics_format": "inline",
+        }
+        assert diagnostic["gradient_error_metrics"]["local"]["elements"] > 0
+        assert diagnostic["gradient_error_metrics"]["aggregated"]["elements"] > 0
+        assert "diagnostic_error" in diagnostic["summary"]["timing"]
+        assert "compression" in diagnostic["summary"]["timing"]
+        steps = load_step_metrics(diagnostic, config.output_file)
+        assert [step["step"] for step in steps if step["gradient_errors"]] == [2]
+        for step in steps:
+            loading, = step["data_loading_by_rank"]
+            for name in ("data_loading", "data_loading_thread_cpu", "data_loading_gc"):
+                assert loading[name] == step["timing"][name] >= 0
+            assert "data_loading_pinned_alloc" not in loading
+        assert not benchmark["gradient_error_metrics"]
+        assert not load_step_metrics(benchmark, config.output_file)
+        assert "diagnostic_error" not in benchmark["summary"]["timing"]
+        assert "compression" not in benchmark["summary"]["timing"]
+        assert "data_loading_thread_cpu" not in benchmark["summary"]["timing"]
+
+        for result in (diagnostic, benchmark):
+            assert result["status"] == "completed"
+            assert result["summary"]["training_runtime"] > 0
+            assert result["summary"]["optimizer_steps"] == 3
+            assert result["summary"]["samples_processed"] == 12
+            communication = result["communication_metrics"]
+            assert communication["rounds"] == 3
+            assert communication["collective_calls"] == 0
+            assert communication["diagnostic_collective_calls"] == 0
+            assert communication["logical_bytes"] == 0
+
+        assert diagnostic["communication_metrics"] == benchmark["communication_metrics"]
+        for metric in ("final_train_loss", "final_validation_loss", "final_test_accuracy"):
+            assert diagnostic["summary"][metric] == pytest.approx(benchmark["summary"][metric], abs=1e-6)

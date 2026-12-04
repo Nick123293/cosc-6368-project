@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import gc
 import json
 import math
 import os
@@ -106,6 +107,7 @@ class ExperimentConfig:
     warmup_steps: int = 0
     output_file: str = "./results/experiments.json"
     step_metrics_format: str = "inline"
+    profile_data_loading: bool = False
 
     def __post_init__(self) -> None:
         # JSON arrays and notebook lists have the same in-memory representation.
@@ -194,6 +196,10 @@ class ExperimentConfig:
             raise ValueError("quantization_bits cannot represent all signed quantization levels")
         if self.mode == "benchmark" and (self.gradient_error != "none" or self.detailed_timing):
             raise ValueError("Use mode='diagnostic' for gradient error or detailed timing")
+        if self.profile_data_loading and (
+            self.mode != "diagnostic" or not self.detailed_timing or self.num_workers != 0
+        ):
+            raise ValueError("profile_data_loading requires detailed diagnostic timing with num_workers=0")
         if self.per_layer_error and self.gradient_error == "none":
             raise ValueError("per_layer_error requires gradient_error to be enabled")
         if self.step_metrics_format != "inline" and not self.step_metrics:
@@ -315,7 +321,7 @@ def _validate_emnist(dataset: Dataset, classes: tuple[str, ...], offset: int) ->
     if (int(target_min), int(target_max)) != (offset, len(classes) - 1 + offset):
         raise ValueError("EMNIST labels do not match the selected split's class mapping")
     if dataset.data.shape[1:] != (28, 28):
-        raise ValueError("EMNIST images must have the official 28 × 28 layout")
+        raise ValueError("EMNIST images must have the official 28 x 28 layout")
 
 
 def _subset_samples(dataset: Dataset, limit: int | None) -> Dataset:
@@ -991,6 +997,22 @@ class GradientSynchronizer:
     ) -> Iterable[CompressedGradient]:
         if self.world_size == 1:
             return [packet]
+        scale_values = packet.scales
+        if scale_values is not None and not packet.variable_size:
+            scale_bytes = packet.metadata_bytes
+            # Each receive tensor has its own storage. Putting scales first
+            # keeps them aligned even when the code payload ends on an odd byte.
+            with _measure(timer, "compression"):
+                wire = torch.cat((scale_values.view(torch.uint8), packet.payload.view(torch.uint8)))
+            return [
+                replace(
+                    packet,
+                    payload=peer[scale_bytes:].view(packet.payload.dtype),
+                    scales=peer[:scale_bytes].view(scale_values.dtype),
+                )
+                for peer in self._all_gather(wire, stats, timer)
+            ]
+
         payload = packet.payload
         sizes = None
         if packet.variable_size:
@@ -1007,8 +1029,8 @@ class GradientSynchronizer:
                 stats.padding_bytes += padding * payload.element_size()
         peers = self._all_gather(payload, stats, timer)
         scales = (
-            self._all_gather(packet.scales, stats, timer)
-            if packet.scales is not None
+            self._all_gather(scale_values, stats, timer)
+            if scale_values is not None
             else [None] * self.world_size
         )
         if sizes is not None:
@@ -1179,7 +1201,8 @@ TIMING_PHASES = (
     "data_loading", "host_to_device", "forward", "backward", "optimizer", "synchronize",
     "prepare_gradients", "compression", "collective", "decompression", "aggregation",
     "restore_gradients", "diagnostic_collective", "diagnostic_error", "elias_host_transfer",
-    "elias_encode_cpu", "elias_decode_cpu",
+    "elias_encode_cpu", "elias_decode_cpu", "data_loading_thread_cpu", "data_loading_gc",
+    "data_loading_pinned_alloc",
 )
 _HOST_TIMING_PHASES = {"data_loading", "elias_host_transfer", "elias_encode_cpu", "elias_decode_cpu"}
 
@@ -1211,6 +1234,44 @@ class PhaseTimer:
             start = _cuda_timestamp()
             yield
             self.device_events[name].append((start, _cuda_timestamp()))
+
+    @contextmanager
+    def measure_batch_loading(self) -> Iterator[None]:
+        """Profile an inline batch fetch and overlapping host work in seconds."""
+        gc_start = None
+        gc_windows: list[tuple[int, int]] = []
+
+        def track_gc(phase, _info):
+            nonlocal gc_start
+            now = time.perf_counter_ns()
+            if phase == "start":
+                gc_start = now
+            elif gc_start is not None:
+                gc_windows.append((gc_start, now))
+                gc_start = None
+
+        host_stats = (
+            getattr(torch.cuda.memory, "host_memory_stats", None)
+            if self.device.type == "cuda" else None
+        )
+        alloc_key = "host_alloc_time.total"
+        pinned_before = host_stats().get(alloc_key) if host_stats is not None else None
+        gc.callbacks.append(track_gc)
+        try:
+            cpu_start = time.thread_time_ns()
+            start = time.perf_counter_ns()
+            yield
+            end = time.perf_counter_ns()
+            cpu_end = time.thread_time_ns()
+        finally:
+            gc.callbacks.remove(track_gc)
+        gc_ns = sum(max(0, min(end, hi) - max(start, lo)) for lo, hi in gc_windows)
+        self.host_seconds["data_loading"] += (end - start) / 1e9
+        self.host_seconds["data_loading_thread_cpu"] += (cpu_end - cpu_start) / 1e9
+        self.host_seconds["data_loading_gc"] += gc_ns / 1e9
+        if pinned_before is not None:
+            pinned_after = host_stats().get(alloc_key, pinned_before)
+            self.host_seconds["data_loading_pinned_alloc"] += (pinned_after - pinned_before) / 1e6
 
     def to_dict(self) -> dict[str, float]:
         seconds = dict(self.host_seconds)
@@ -1485,7 +1546,10 @@ def _train(
         for _ in range(steps_this_epoch):
             start_step = _cuda_timestamp() if uses_step_events else time.perf_counter() if config.step_metrics else None
             timer = PhaseTimer(device, config.detailed_timing) if config.step_metrics else epoch_timer
-            with timer.measure("data_loading"):
+            loading_timer = (
+                timer.measure_batch_loading() if config.profile_data_loading else timer.measure("data_loading")
+            )
+            with loading_timer:
                 inputs, targets = next(batches)
             with timer.measure("host_to_device"):
                 inputs = inputs.to(device, non_blocking=True)
@@ -1578,7 +1642,7 @@ def _train(
             for index, (entry, totals) in enumerate(zip(recorded, measured_totals.cpu().tolist()), start=1):
                 step_time = max(rows[index] for rows in timing_by_rank)
                 stats = _classification_row(totals)
-                step_metrics.append({
+                step_row = {
                     "epoch": epoch, "step": steps - steps_this_epoch + index, "learning_rate": learning_rate,
                     "train_loss": stats["loss"], "train_accuracy": stats["accuracy"],
                     "train_samples": stats["samples"],
@@ -1589,7 +1653,14 @@ def _train(
                     "timing": _decode_timing(step_time[4:]),
                     "gradient_errors": _serialize_errors(entry.sync.errors),
                     "communication": entry.sync.communication.to_dict(),
-                })
+                }
+                if config.profile_data_loading:
+                    step_row["data_loading_by_rank"] = [
+                        {name: seconds for name, seconds in _decode_timing(rows[index][4:]).items()
+                         if name.startswith("data_loading")}
+                        for rows in timing_by_rank
+                    ]
+                step_metrics.append(step_row)
 
         if tracker.observe(epoch_row, total_communication) and config.stop_on_target:
             stop_reason = "target_reached"
@@ -1853,7 +1924,7 @@ def _write_step_archive(path: Path, rows: list[dict], file_format: str) -> None:
         import pandas as pd
 
         frame = pd.DataFrame(rows)
-        for key in ("timing", "gradient_errors", "communication"):
+        for key in ("timing", "gradient_errors", "communication", "data_loading_by_rank"):
             if key in frame:
                 frame[key] = frame[key].map(json.dumps)
         _atomic_write(path, lambda temporary: frame.to_parquet(temporary, index=False))
@@ -1879,7 +1950,7 @@ def load_step_metrics(result: dict, output_file: str | Path) -> list[dict]:
         import pandas as pd
 
         frame = pd.read_parquet(path)
-        for key in ("timing", "gradient_errors", "communication"):
+        for key in ("timing", "gradient_errors", "communication", "data_loading_by_rank"):
             if key in frame:
                 frame[key] = frame[key].map(json.loads)
         return _json_value(frame.to_dict(orient="records"))
@@ -1946,9 +2017,25 @@ def run_experiment(config: ExperimentConfig) -> dict:
 
 def run_experiments(
     configurations: Iterable[ExperimentConfig], *, order_seed: int | None = None,
+    benchmark_diagnostics: bool = False,
 ) -> list[dict]:
-    """Validate all settings, then run repeated trials sequentially in a reproducible order."""
+    """Run repeated trials sequentially and return their results in execution order.
+
+    With benchmark_diagnostics, add a benchmark configuration for each diagnostic
+    workload that does not already have one in the supplied configurations.
+    """
     configurations = list(configurations)
+    if benchmark_diagnostics:
+        for config in tuple(configurations):
+            if config.mode != "diagnostic":
+                continue
+            benchmark = replace(
+                config, mode="benchmark", gradient_error="none", gradient_error_frequency=1,
+                per_layer_error=False, detailed_timing=False, step_metrics=False,
+                step_metrics_format="inline", profile_data_loading=False,
+            )
+            if benchmark not in configurations:
+                configurations.append(benchmark)
     for config in configurations:
         config.validate()
     trials = [
