@@ -411,10 +411,17 @@ def create_model(config: ExperimentConfig, dataset_metadata: DatasetMetadata) ->
     return nn.Sequential(*layers)
 
 
+def _disable_loader_gc(_worker_id: int) -> None:
+    gc.disable()
+
+
 def _loader(
     dataset: Dataset, config: ExperimentConfig, rank: int, batch_size: int, device: torch.device,
     **kwargs: Any,
 ) -> DataLoader:
+    if config.num_workers and not gc.isenabled():
+        # Spawned loader processes start with their own GC state.
+        kwargs.setdefault("worker_init_fn", _disable_loader_gc)
     return DataLoader(
         dataset, batch_size=batch_size, num_workers=config.num_workers,
         pin_memory=device.type == "cuda", persistent_workers=config.num_workers > 0,
@@ -1761,7 +1768,7 @@ def environment_info() -> dict:
         "software_environment": {
             "python": platform.python_version(), "pytorch": str(torch.__version__),
             "torchvision": _package_version("torchvision"), "cuda": torch.version.cuda,
-            "cuda_available": cuda_available, "nccl": nccl_version,
+            "cuda_available": cuda_available, "nccl": nccl_version, "python_gc_enabled": gc.isenabled(),
         },
     }
 
@@ -1798,6 +1805,22 @@ def _prepare_rank_datasets(config: ExperimentConfig, rank: int, plan: ExecutionP
     return create_datasets(config, download=False)
 
 
+@contextmanager
+def _gc_between_runs() -> Iterator[None]:
+    """Collect outside a trial and pause automatic cyclic GC while it runs."""
+    restore_gc = gc.enable if gc.isenabled() else gc.disable
+    gc.disable()
+    try:
+        gc.collect()
+        yield
+    finally:
+        try:
+            gc.collect()
+        finally:
+            restore_gc()
+
+
+@_gc_between_runs()
 def _execute_worker(config: ExperimentConfig, experiment_id: str, repetition: int) -> None:
     wall_start = time.perf_counter()
     plan = resolve_execution(config)

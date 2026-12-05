@@ -414,6 +414,7 @@ def test_single_device_diagnostics_have_separate_benchmark_trials(tmp_path):
             loading, = step["data_loading_by_rank"]
             for name in ("data_loading", "data_loading_thread_cpu", "data_loading_gc"):
                 assert loading[name] == step["timing"][name] >= 0
+            assert loading["data_loading_gc"] == 0
             assert "data_loading_pinned_alloc" not in loading
         assert not benchmark["gradient_error_metrics"]
         assert not load_step_metrics(benchmark, config.output_file)
@@ -423,6 +424,7 @@ def test_single_device_diagnostics_have_separate_benchmark_trials(tmp_path):
 
         for result in (diagnostic, benchmark):
             assert result["status"] == "completed"
+            assert result["software_environment"]["python_gc_enabled"] is False
             assert result["summary"]["training_runtime"] > 0
             assert result["summary"]["optimizer_steps"] == 3
             assert result["summary"]["samples_processed"] == 12

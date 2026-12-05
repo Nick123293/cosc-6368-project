@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import gc
 import math
 import time
@@ -12,6 +13,7 @@ from distributed_training import (
     ErrorStats,
     ExperimentConfig,
     PhaseTimer,
+    _gc_between_runs,
     compare_runtime,
 )
 
@@ -112,6 +114,33 @@ def test_batch_loading_profiles_host_timing_and_pinned_allocation(device_type, h
     if has_pinned_counter:
         expected["data_loading_pinned_alloc"] = 0.1
     assert timer.to_dict() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("initially_enabled", [True, False])
+@pytest.mark.parametrize("trial_fails", [False, True])
+def test_gc_between_runs_collects_at_boundaries_and_restores_state(initially_enabled, trial_fails, monkeypatch):
+    original_state = gc.isenabled()
+    events = []
+    expectation = pytest.raises(RuntimeError, match="trial failure") if trial_fails else nullcontext()
+    monkeypatch.setattr(gc, "collect", lambda: events.append(("collection", gc.isenabled())))
+
+    try:
+        if initially_enabled:
+            gc.enable()
+        else:
+            gc.disable()
+        with expectation, _gc_between_runs():
+            events.append(("trial", gc.isenabled()))
+            if trial_fails:
+                raise RuntimeError("trial failure")
+
+        assert events == [("collection", False), ("trial", False), ("collection", False)]
+        assert gc.isenabled() is initially_enabled
+    finally:
+        if original_state:
+            gc.enable()
+        else:
+            gc.disable()
 
 
 @pytest.mark.parametrize(
