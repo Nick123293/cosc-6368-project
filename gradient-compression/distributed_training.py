@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -1900,10 +1900,26 @@ def _execute_worker(config: ExperimentConfig, experiment_id: str, repetition: in
         print(f"Completed {experiment_id} in {config.output_file}", flush=True)
 
 
-# One coordinator appends each result under a file lock. Per-experiment archive
-# names and atomic replacements keep prior records readable across failed writes.
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _make_output_directory(path: Path) -> None:
+    if path.is_dir():
+        return
+    _make_output_directory(path.parent)
+    path.mkdir(exist_ok=True)
+    _sync_directory(path.parent)
+
+
+# Sync both file contents and the directory entry so a committed trial survives
+# a power loss. The worker calls the writer after collecting its runtime metrics.
 def _atomic_write(path: Path, write) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _make_output_directory(path.parent)
     descriptor, filename = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     os.close(descriptor)
     temporary = Path(filename)
@@ -1912,6 +1928,7 @@ def _atomic_write(path: Path, write) -> None:
         with temporary.open("rb") as contents:
             os.fsync(contents.fileno())
         temporary.replace(path)
+        _sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1985,6 +2002,7 @@ def load_step_metrics(result: dict, output_file: str | Path) -> list[dict]:
 
 def _store_result(config: ExperimentConfig, result: dict, model: nn.Module | None = None) -> None:
     output = Path(config.output_file)
+    _make_output_directory(output.parent)
     with _file_lock(output.with_name(f"{output.name}.lock")):
         document = _read_document(output)
         experiment_id = result["experiment_id"]
@@ -2033,19 +2051,40 @@ def _launch_trial(config: ExperimentConfig, plan: ExecutionPlan, repetition: int
     return next(result for result in load_results(config.output_file) if result["experiment_id"] == experiment_id)
 
 
-def run_experiment(config: ExperimentConfig) -> dict:
-    """Launch through a fresh Python process, returning the first trial when repeated."""
-    return run_experiments([config])[0]
+def _trial_key(configuration: dict, repetition: int) -> tuple[str, int]:
+    # The containing file and the size of the suite do not change a trial.
+    settings = {
+        name: value for name, value in configuration.items()
+        if name not in {"output_file", "repetitions"}
+    }
+    # Older schema-v1 records were written before data-loading profiling existed.
+    settings.setdefault("profile_data_loading", False)
+    return json.dumps(_json_value(settings), sort_keys=True), repetition
+
+
+def _completed_trials(output_file: Path) -> dict[tuple[str, int], deque[dict]]:
+    trials = defaultdict(deque)
+    for result in load_results(output_file):
+        if result.get("status") == "completed":
+            key = _trial_key(result["configuration"], result["repetition"])
+            trials[key].append(result)
+    return trials
+
+
+def run_experiment(config: ExperimentConfig, *, resume: bool = False) -> dict:
+    """Return the first trial of a configuration, optionally resuming saved work."""
+    return run_experiments([config], resume=resume)[0]
 
 
 def run_experiments(
     configurations: Iterable[ExperimentConfig], *, order_seed: int | None = None,
-    benchmark_diagnostics: bool = False,
+    benchmark_diagnostics: bool = False, resume: bool = False,
 ) -> list[dict]:
-    """Run repeated trials sequentially and return their results in execution order.
+    """Run repeated trials sequentially and return their results in planned order.
 
     With benchmark_diagnostics, add a benchmark configuration for each diagnostic
     workload that does not already have one in the supplied configurations.
+    With resume, reuse each matching completed record once from its output file.
     """
     configurations = list(configurations)
     if benchmark_diagnostics:
@@ -2068,7 +2107,19 @@ def run_experiments(
     ]
     if order_seed is not None:
         random.Random(order_seed).shuffle(trials)
-    return [_launch_trial(config, plan, repetition) for config, plan, repetition in trials]
+    if not resume:
+        return [_launch_trial(config, plan, repetition) for config, plan, repetition in trials]
+
+    completed_by_file = {}
+    results = []
+    for config, plan, repetition in trials:
+        output_file = Path(config.output_file).resolve()
+        if output_file not in completed_by_file:
+            completed_by_file[output_file] = _completed_trials(output_file)
+        key = _trial_key(asdict(config), repetition)
+        matches = completed_by_file[output_file].get(key)
+        results.append(matches.popleft() if matches else _launch_trial(config, plan, repetition))
+    return results
 
 
 def _setting(value: str) -> tuple[str, Any]:
