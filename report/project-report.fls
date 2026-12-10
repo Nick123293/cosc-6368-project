@@ -223,6 +223,7 @@ INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/c
 INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmr7.pfb
 INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy10.pfb
 INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy7.pfb
+INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy9.pfb
 INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/cm-super/sftt1000.pfb
 INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/urw/times/utmb8a.pfb
 INPUT /home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/urw/times/utmr8a.pfb

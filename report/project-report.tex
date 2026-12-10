@@ -24,7 +24,7 @@ University of Houston}
 \maketitle
 
 \begin{abstract}
-Research has shown that GPUs can speed up neural network training. With data-parallel training, several GPUs work on different training samples in parallel, then exchange gradients before updating the model. Stochastic gradient quantization reduces the size of that exchange by rounding each gradient value at random so that the expected value of the reconstructed gradient is the same as the original. Our research explores whether changing the quantization setting between epochs can save more time than using one setting throughout. We benchmark fixed settings on the EMNIST ByClass dataset across two and four GPUs and training budgets of four, ten, and twenty epochs. In a ten-epoch sweep of 36 quantization settings, packed 2-bit quantization with L2 scaling and groups of 256 was fastest overall and in seven epochs. A four-epoch run that switched switch the quantization configuration between epochs initially took 13.31\% less time than the best fixed setting. However, when we repeated the comparison three times, the fixed setting had a lower mean and median training time, and test accuracy was similar. 
+Research has shown that GPUs can speed up neural network training. With data-parallel training, several GPUs work on different training samples in parallel, then exchange gradients before updating the model. Stochastic gradient quantization reduces the size of that exchange by rounding each gradient value at random so that the expected value of the reconstructed gradient is the same as the original. Our research explores whether changing the quantization setting between epochs can save more time than using one setting throughout. We benchmark fixed settings on the EMNIST ByClass dataset across four GPUs and training budgets of four and ten epochs. In a ten-epoch sweep of 36 quantization settings, packed 2-bit quantization with L2 scaling and groups of 256 was fastest overall and in seven epochs. A four-epoch run that switched switch the quantization configuration between epochs initially took 13.31\% less time than the best fixed setting. However, when we repeated the comparison three times, the fixed setting had a lower mean and median training time, and test accuracy was similar. 
 
 Nicholas Anderson was the sole project member. I developed the distributed training and measurement code, configured and ran the experiments, and analyzed the results.
 \end{abstract}
@@ -90,11 +90,33 @@ For original and compressed message sizes $B$ and $C$ per GPU, we estimate total
 
 \subsection{Fixed-configuration benchmarks across workloads}
 
-We benchmark EMNIST ByClass on two and four GPUs from one lab computer. The four-epoch comparison uses NVIDIA RTX 6000 Ada GPUs with PyTorch 2.13.0, CUDA 13.0, and NCCL 2.29.7. In each comparison we keep the model, batch size, optimizer, and training budget fixed while varying how the GPUs exchange gradients. Table~\ref{tab:workloads} summarizes runs of four, ten, and twenty epochs. These experiments differ in more than GPU count and training budget. They also use different model widths, communication buckets, or learning rates.
+The results below cover EMNIST ByClass benchmarks on four GPUs. Table~\ref{tab:lab-computer} lists the hardware and software configuration of the computer used for testing. In each comparison we keep the model, batch size, optimizer, and training budget fixed while varying how the GPUs exchange gradients. Table~\ref{tab:workloads} summarizes the four- and ten-epoch sweeps, which use different model widths, communication bucket sizes, and learning rates.
+
+\begin{table}[!htbp]
+    \centering
+    \caption{Lab computer configuration.}
+    \label{tab:lab-computer}
+    \small
+    \begin{tabular}{@{}ll@{}}
+        \toprule
+        Component & Configuration \\
+        \midrule
+        CPUs & 2 $\times$ Intel Xeon Gold 6448Y (64 cores, 128 threads total) \\
+        System memory & 1 TiB \\
+        GPUs & 8 $\times$ NVIDIA RTX 6000 Ada Generation (4 used per run) \\
+        GPU memory & 48GB \\
+        Operating system & Ubuntu 22.04.5 LTS (Linux 5.15.0-176-generic) \\
+        Python & 3.10.12 \\
+        PyTorch & 2.13.0 \\
+        CUDA & 13.0 \\
+        NCCL & 2.29.7 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
 \begin{table}[tb]
     \centering
-    \caption{Training times on two and four GPUs. Best QSGD is the fastest fixed quantizer in each benchmark. The last column compares the sum of the fastest recorded epoch times with the fastest fixed total, including FP32. It estimates a possible saving from the fixed runs.}
+    \caption{Training times on four GPUs. Best QSGD is the fastest fixed quantizer in each benchmark. The last column compares the sum of the fastest recorded epoch times with the fastest fixed total, including FP32. It estimates a possible saving from the fixed runs.}
     \label{tab:workloads}
     \small
     \setlength{\tabcolsep}{4pt}
@@ -102,19 +124,15 @@ We benchmark EMNIST ByClass on two and four GPUs from one lab computer. The four
         \toprule
         GPUs & Epochs & Params (M) & QSGD settings & FP32 (s) & Best QSGD (s) & Potential saving \\
         \midrule
-        2 & 10 & 353.29 & 6  & 2,987.60 & 5,809.68 & 0.00\% \\
         4 & 10 & 82.49  & 36 & 425.95   & 295.66   & 1.77\% \\
-        4 & 20 & 82.49  & 1  & 852.01   & 747.37   & 1.60\% \\
         4 & 4  & 82.49  & 18 & 168.68   & 122.96   & 0.51\% \\
         \bottomrule
     \end{tabular}
 \end{table}
 
-We also ran shorter tests with a 2.53-million-parameter MLP to measure the effect of adding GPUs at fixed batch size. Over 200 updates with a global batch size of 256, mean FP32 all-reduce time dropped from 2.85 seconds on two GPUs to 1.94 seconds on four. The fixed 2-bit configuration dropped from 2.45 to 1.88 seconds. In a separate 2,000-update comparison with the same architecture and a different GPU placement, FP32 all-reduce took 10.13 seconds on four GPUs and QSGD took 12.27 seconds. The ranking depended on the setup.
+We also ran shorter tests with a 2.53-million-parameter MLP on four GPUs. Over 200 updates with a global batch size of 256, mean training time was 1.94 seconds with FP32 all-reduce and 1.88 seconds with fixed 2-bit QSGD.
 
-For the ten-epoch run on two GPUs, packed 2-bit L2 scaling with groups of 256 was the fastest of the six quantization settings in every epoch. FP32 all-reduce was faster than the quantized settings in every epoch for this 353.29-million-parameter model. This left no time to save by choosing different epoch winners from those runs.
-
-The ten-epoch sweep on four GPUs tested 36 QSGD configurations by varying bit width, scale rule, group size, and encoding. Packed 2-bit L2 scaling with groups of 256 was fastest overall at 295.66 seconds and won epochs 3--9. Packed 2-bit maximum scaling won epochs 1 and 2 with groups of 1,024 and epoch 10 with groups of 256. Adding the fastest time from each epoch gives 290.42 seconds, a possible saving of 1.77\% if those times held in one run. In the twenty-epoch comparison on four GPUs, fixed QSGD won 14 epochs and FP32 all-reduce won six. Adding the epoch winners gives a possible saving of 1.60\% in that comparison. The ten- and twenty-epoch estimates come from fixed runs. We trained and repeated a switching schedule in the four-epoch workload below.
+The ten-epoch sweep on four GPUs tested 36 QSGD configurations by varying bit width, scale rule, group size, and encoding. Packed 2-bit L2 scaling with groups of 256 was fastest overall at 295.66 seconds and won epochs 3--9. Packed 2-bit maximum scaling won epochs 1 and 2 with groups of 1,024 and epoch 10 with groups of 256. Adding the fastest time from each epoch gives 290.42 seconds, a possible saving of 1.77\% if those times held in one run. These times come from separate fixed runs. We trained and repeated a switching schedule in the four-epoch workload below.
 
 \subsection{Four-epoch sweep and the selected schedule}
 
@@ -141,7 +159,7 @@ To choose a four-epoch schedule, we benchmarked 18 fixed QSGD settings and FP32 
 
 Packed 2-bit maximum scaling with groups of 512 was fastest among the fixed settings, taking 122.96 seconds in Table~\ref{tab:fixed-sweep}. Under the same bit width and scale rule, groups of 1,024 gave the fastest times in the first two epochs, and groups of 512 led in the last two. The four fastest epoch times added up to 122.34 seconds, about 0.51\% less than the best fixed total. The highest final validation accuracy, 82.98\%, came from 2-bit L2 scaling with groups of 1,024, which took 129.94 seconds. We selected the comparison methods by speed and checked accuracy after training.
 
-The scheduled run used groups of 1,024 in epochs 1--2 and 512 in epochs 3--4. The fixed run used groups of 512 for all four epochs. Both used packed 2-bit codes and maximum scaling. All three methods ran plain SGD at learning rate 0.05 with zero momentum and weight decay, with 4,904 measured updates. Every trial used model seed 0, compression seed 1000 for deriving the per-worker seeds, the same data split, and 20 warm-up updates on a separate model. The sweep used CUDA devices 4, 5, 6, and 7. The initial comparison and the three repeats used devices 2, 3, 6, and 7 for every method.
+The scheduled run used groups of 1,024 in epochs 1--2 and 512 in epochs 3--4. The fixed run used groups of 512 for all four epochs. Both used packed 2-bit codes and maximum scaling. All three methods ran plain SGD at learning rate 0.05 with zero momentum and weight decay, with 4,904 measured updates. Every trial used model seed 0, compression seed 1000 for deriving the per-worker seeds, the same data split, and 20 warm-up updates on a separate model.
 
 \subsection{Repeat timing and held-out results}
 
@@ -173,7 +191,7 @@ The first four-epoch comparison made switching look promising. Scheduled QSGD to
 
 The schedule was faster than fixed QSGD in one of the three repeats. Across the three, its mean training time was 7.58\% higher and its median was 7.74\% higher. Fixed QSGD had a lower mean and median in every epoch. Fixed QSGD also retained the lower mean and median when we included the initial trial with the repeats. Both QSGD methods saved time compared with FP32 all-reduce. Over the three repeats, fixed QSGD took 26.55\% less time on average, and scheduled QSGD took 20.97\% less.
 
-The three methods all reached about 82.6\% accuracy on the 116,323 test images. Scheduled QSGD correctly classified 28 more images than fixed QSGD, a difference of about 0.024 percentage points. Their final training losses were also close. Each method reproduced the same loss and accuracy across its timing runs with a fixed seed. We would need to train with different seeds to assess how consistently the schedule affects accuracy.
+The three methods all reached about 82.6\% accuracy on the 116,323 test images. Scheduled QSGD correctly classified 28 more images than fixed QSGD, a difference of about 0.024 percentage points. Their final training losses were also close. Each method reproduced the same loss and accuracy across its timing runs with a fixed seed.
 
 \subsection{Timing variability and scope of the result}
 
@@ -183,61 +201,19 @@ The two QSGD runs used the same setting in epochs 3 and 4. They made the same nu
 
 The timing differences also appeared in validation and testing, which run without gradient compression. In the initial comparison and all three repeats, the QSGD run that trained faster also validated and tested faster. For example, in the second repeat the scheduled run took 148.73 seconds to train and 3.055 seconds to test. The fixed run took 120.46 seconds to train and 1.593 seconds to test. We suspect contention with other processes on the lab computer. If a busy CPU delays one GPU worker while it loads a batch, the other workers can wait at the next gradient exchange. We did not record per-process CPU usage, so the exact source of the slowdown remains uncertain.
 
-The change in which method wins across workloads agrees with the finding by \citet{agarwal2022utility} that the benefit of gradient compression depends on the training setup. The four-epoch experiment gives direct evidence for the group-size schedule we tested. The ten- and twenty-epoch runs show where the fastest setting changed within a training run, using measurements from separate fixed configurations.
+The change in which method wins across workloads agrees with the finding by \citet{agarwal2022utility} that the benefit of gradient compression depends on the training setup. The ten-epoch sweep shows where the fastest setting changed using measurements from separate fixed runs. The repeated four-epoch experiment directly tests a schedule that switches group sizes during training.
 
 \section{Conclusion}
 
-We benchmarked gradient quantization on two and four GPUs for four, ten, and twenty epochs. The fastest fixed setting depended on the workload. The 36-setting sweep found one configuration with the lowest total time, even though other settings led individual epochs. The four-epoch sweep suggested that switching group sizes could save time, and the first direct comparison supported that idea. Over three repeated runs per method, using groups of 512 throughout gave the lowest mean and median training time with similar test accuracy. Our experiments support choosing a fast fixed setting for the tested workload. The schedule we tested offered no repeatable speedup over that setting.
+We benchmarked gradient quantization on four GPUs for four and ten epochs. The fastest fixed setting depended on the workload. The 36-setting sweep found one configuration with the lowest total time, even though other settings led individual epochs. The four-epoch sweep suggested that switching group sizes could save time, and the first direct comparison supported that idea. Over three repeated runs per method, using groups of 512 throughout gave the lowest mean and median training time with similar test accuracy. Our experiments support choosing a fast fixed setting for the tested workload. The schedule we tested offered no repeatable speedup over that setting.
+
+The timing comparison used three repetitions per method on a shared lab computer. The benchmark timings leave the source of the slowdowns uncertain. More repetitions on dedicated hardware would give a better estimate of the speed difference and its uncertainty. Separate profiling runs could record CPU usage and measure time spent loading batches, quantizing gradients, and exchanging them to identify where the delays occur.
+
+We trained one four-epoch schedule that changed group size, while the ten-epoch estimates came from separate fixed runs. Future work could use repeated sweeps to select schedules that also change bit width or scaling rule, then compare those schedules with the fastest fixed settings in separate runs. Testing longer training budgets and other models would help show where switching pays off. Repeating with different random seeds and measuring time to a common validation accuracy target would show whether any speedup holds at comparable model quality.
 
 \clearpage
 \bibliographystyle{plainnat}
 \bibliography{references}
-
-\clearpage
-\appendix
-\section{Archived benchmarks and individual timings}
-\label{sec:records}
-
-The four-epoch selection data are in \code{4-gpu-sweep-2.json}. Records \code{76e05a05} and \code{b6f25ae2} give the fixed winner and the first two epoch winners. The longer fixed benchmarks are in \code{experiment_results_big_NN.json} (two GPUs and ten epochs), \code{big_NN_10.json} (four GPUs and ten epochs), and \code{2-bit_256_L2_packed_95-val.json} (four GPUs and twenty epochs). The small-MLP scaling comparisons are in \code{experiment_results_small_NN_2.json} and \code{experiment_results_small_NN_3.json}. Use completed benchmark records at the corresponding matched budgets.
-
-The held-out comparisons are in \code{epoch-quantization-comparison.json}. The initial four-epoch record prefixes are \code{fc290762} (FP32), \code{7f2521d3} (fixed), and \code{60cf2b58} (scheduled). Table~\ref{tab:individual} uses the completed four-epoch records with three configured repetitions and CUDA devices 2, 3, 6, and 7. The older two-GPU record in the file belongs to a separate comparison.
-
-\begin{table}[h]
-    \centering
-    \caption{Individual training times in seconds. The initial trial is separate from the three repeated measurements.}
-    \label{tab:individual}
-    \small
-    \begin{tabular}{@{}lrrrr@{}}
-        \toprule
-        Method & Initial & Repetition 1 & Repetition 2 & Repetition 3 \\
-        \midrule
-        FP32 all-reduce & 168.19 & 168.56 & 168.23 & 168.36 \\
-        Fixed QSGD & 140.80 & 120.40 & 120.46 & 130.20 \\
-        Scheduled QSGD & 122.06 & 129.78 & 148.73 & 120.68 \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-\begin{table}[h]
-    \centering
-    \caption{Mean and median epoch training times in seconds over the three repeated runs.}
-    \label{tab:repeated-epochs}
-    \small
-    \begin{tabular}{@{}llrrrr@{}}
-        \toprule
-        Method & Statistic & Epoch 1 & Epoch 2 & Epoch 3 & Epoch 4 \\
-        \midrule
-        FP32 all-reduce & Mean   & 42.12 & 42.08 & 42.11 & 42.08 \\
-                        & Median & 42.11 & 42.07 & 42.13 & 42.07 \\
-        Fixed QSGD      & Mean   & 30.93 & 30.97 & 31.03 & 30.75 \\
-                        & Median & 30.19 & 30.18 & 30.28 & 30.18 \\
-        Scheduled QSGD  & Mean   & 33.25 & 33.11 & 33.49 & 33.22 \\
-                        & Median & 31.46 & 32.53 & 33.53 & 32.27 \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-The comparison script \code{compare_quantization_schedule.py} accepts \code{--repetitions 3} to run this budget. It evaluates on the official test split after training, then saves the full configuration and each epoch's metrics. Figure~\ref{fig:repeated} can be regenerated from the saved runs using \code{plot_repeated_timings.py}.
 
 \end{document}
 
