@@ -1,0 +1,26 @@
+\begin{table}[htbp]
+\centering
+\caption{Full QSGD sweep from \texttt{big\_NN\_10.json}. Each cell gives training seconds and final validation accuracy (\%) for one benchmark trial. Every trial used four GPUs and 12,260 updates. The matched FP32 all-reduce and FP32 all-gather trials recorded 426.0~s / 80.071\% and 905.5~s / 80.067\%, respectively.}
+\label{tab:full-sweep}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Scale & Encoding & Group size & 2 bits & 4 bits & 8 bits \\
+\midrule
+$L_2$ & Packed & 256 & 295.7 / 80.060 & 318.8 / 80.048 & 431.5 / 80.077 \\
+ &  & 512 & 425.6 / 80.136 & 314.9 / 80.038 & 426.4 / 80.074 \\
+ &  & 1024 & 330.4 / 80.227 & 360.9 / 80.017 & 412.8 / 80.065 \\
+\addlinespace
+$L_2$ & Integer & 256 & 357.1 / 80.060 & 371.5 / 80.048 & 359.2 / 80.077 \\
+ &  & 512 & 355.3 / 80.136 & 355.3 / 80.038 & 358.8 / 80.074 \\
+ &  & 1024 & 354.9 / 80.227 & 359.9 / 80.017 & 357.2 / 80.065 \\
+\addlinespace
+Max & Packed & 256 & 306.5 / 80.011 & 394.5 / 80.067 & 411.6 / 80.061 \\
+ &  & 512 & 306.0 / 80.031 & 310.4 / 80.041 & 436.7 / 80.078 \\
+ &  & 1024 & 371.7 / 80.024 & 332.9 / 80.051 & 410.0 / 80.061 \\
+\addlinespace
+Max & Integer & 256 & 362.2 / 80.011 & 353.2 / 80.067 & 362.1 / 80.061 \\
+ &  & 512 & 391.7 / 80.031 & 353.3 / 80.041 & 375.4 / 80.078 \\
+ &  & 1024 & 351.4 / 80.024 & 353.4 / 80.051 & 352.2 / 80.061 \\
+\bottomrule
+\end{tabular}
+\end{table}

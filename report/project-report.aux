@@ -1,0 +1,46 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{alistarh2017qsgd}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction and problem description}{1}{section.1}\protected@file@percent }
+\citation{alistarh2017qsgd}
+\citation{wen2017terngrad}
+\citation{vogels2019powersgd}
+\citation{li2020pytorch}
+\citation{agarwal2022utility}
+\citation{agarwal2021accordion}
+\citation{cohen2017emnist}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Literature review}{2}{section.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}Models and methods}{2}{section.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Classifier, data, and training objective}{2}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Gradient grouping and encoding}{3}{subsection.3.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Choosing and applying a schedule}{3}{subsection.3.3}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Fixed-setting sweep used to select the schedule. Each entry gives training seconds and final validation accuracy in percent. FP32 all-reduce took 168.68 seconds and reached 82.33\% validation accuracy.}}{4}{table.1}\protected@file@percent }
+\newlabel{tab:fixed-sweep}{{1}{4}{Fixed-setting sweep used to select the schedule. Each entry gives training seconds and final validation accuracy in percent. FP32 all-reduce took 168.68 seconds and reached 82.33\% validation accuracy}{table.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.4}Communication and runtime accounting}{4}{subsection.3.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4}Experiments and result analysis}{4}{section.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Benchmark protocol and fixed-configuration sweep}{4}{subsection.4.1}\protected@file@percent }
+\citation{agarwal2022utility}
+\citation{alistarh2017qsgd}
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Matched four-epoch comparison. Each model evaluated all 116,323 held-out images. CE denotes mean cross-entropy. Training CE is the average over the final training epoch. Validation and test metrics use the final model.}}{5}{table.2}\protected@file@percent }
+\newlabel{tab:heldout}{{2}{5}{Matched four-epoch comparison. Each model evaluated all 116,323 held-out images. CE denotes mean cross-entropy. Training CE is the average over the final training epoch. Validation and test metrics use the final model}{table.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Continuous scheduled run and held-out testing}{5}{subsection.4.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}What the measurements establish}{5}{subsection.4.3}\protected@file@percent }
+\bibstyle{plainnat}
+\bibdata{references}
+\bibcite{agarwal2021accordion}{{1}{2021}{{Agarwal et~al.}}{{Agarwal, Wang, Lee, Venkataraman, and Papailiopoulos}}}
+\bibcite{agarwal2022utility}{{2}{2022}{{Agarwal et~al.}}{{Agarwal, Wang, Venkataraman, and Papailiopoulos}}}
+\bibcite{alistarh2017qsgd}{{3}{2017}{{Alistarh et~al.}}{{Alistarh, Grubic, Li, Tomioka, and Vojnovic}}}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Observed training time and training cross-entropy for the three fresh comparison runs. The dotted line marks the scheduled change from 1,024 to 512 values per scale before epoch 3. Table~\ref {tab:heldout} reports the final held-out results.}}{6}{figure.1}\protected@file@percent }
+\newlabel{fig:final-curves}{{1}{6}{Observed training time and training cross-entropy for the three fresh comparison runs. The dotted line marks the scheduled change from 1,024 to 512 values per scale before epoch 3. Table~\ref {tab:heldout} reports the final held-out results}{figure.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Conclusion}{6}{section.5}\protected@file@percent }
+\bibcite{cohen2017emnist}{{4}{2017}{{Cohen et~al.}}{{Cohen, Afshar, Tapson, and van Schaik}}}
+\bibcite{li2020pytorch}{{5}{2020}{{Li et~al.}}{{Li, Zhao, Varma, Salpekar, Noordhuis, Li, Paszke, Smith, Vaughan, Damania, and Chintala}}}
+\bibcite{vogels2019powersgd}{{6}{2019}{{Vogels et~al.}}{{Vogels, Karimireddy, and Jaggi}}}
+\bibcite{wen2017terngrad}{{7}{2017}{{Wen et~al.}}{{Wen, Xu, Yan, Wu, Wang, Chen, and Li}}}
+\@writefile{toc}{\contentsline {section}{\numberline {A}Run records and timing details}{8}{appendix.A}\protected@file@percent }
+\newlabel{sec:records}{{A}{8}{Run records and timing details}{appendix.A}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Training-only time per epoch in the held-out comparison. The last column gives the number of gradient values sharing a scale in the scheduled run.}}{8}{table.3}\protected@file@percent }
+\newlabel{tab:epoch-times}{{3}{8}{Training-only time per epoch in the held-out comparison. The last column gives the number of gradient values sharing a scale in the scheduled run}{table.3}{}}
+\gdef \@abspage@last{8}

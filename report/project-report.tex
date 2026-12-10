@@ -1,0 +1,426 @@
+\documentclass{article}
+
+\usepackage[main,preprint]{neurips_2026}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\makeatletter
+\renewcommand{\@noticestring}{COSC 6368 Course Project, Fall 2026.}
+\makeatother
+
+\title{Scheduling Gradient Quantization for Multi-GPU Neural Network Training}
+\author{Nicholas Anderson \\
+Department of Computer Science \\
+University of Houston}
+
+\newcommand{\code}[1]{\nolinkurl{#1}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+GPUs that train a neural network together exchange gradients at every update. Quantizing those gradients can reduce communication time, and the fastest quantization setting may change over training. We ask whether selecting a different setting for different epochs can beat the best fixed setting. A four-GPU benchmark on EMNIST ByClass compared 18 fixed configurations and selected packed 2-bit quantization with maximum-magnitude scaling, using groups of 1,024 values for the first two epochs and 512 for the last two. In a separate three-way comparison, this schedule trained in 122.06 seconds, compared with 140.80 seconds for the best fixed configuration and 168.19 seconds for FP32 all-reduce. The three models achieved 82.62\%, 82.60\%, and 82.59\% test accuracy, respectively. The comparison demonstrates one continuous run with a switch and an observed timing advantage. Repeated measurements would help determine how much of that advantage is attributable to the switch.
+
+Nicholas Anderson was the sole project member. Anderson developed the distributed training and measurement code, configured and ran the experiments, and analyzed the results.
+\end{abstract}
+
+\section{Introduction and problem description}
+
+When several GPUs train a model together, each GPU can work on a different part of the same batch of examples. The GPUs still need to agree on how to update the model. Each computes a gradient, a vector that describes how changes to the model parameters would affect the loss. The workers exchange those gradients and average them before every update. For the network studied here, each worker produces about 330 MB of gradient data per update. Sending it thousands of times can occupy a substantial part of training, especially when the GPUs can calculate gradients quickly relative to their ability to exchange them.
+
+Gradient quantization reduces the amount of data sent. A worker sends a short code for each gradient coordinate and a scale shared by a group of coordinates. Quantized stochastic gradient descent (QSGD) picks between neighboring representable values using probabilities based on distance. A value 30\% of the way between two levels rounds up with probability 0.30 and down with probability 0.70. The average over many such draws equals the original value. Each update still uses a particular draw, so quantization can change the path that learning takes \citep{alistarh2017qsgd}.
+
+A quantization setting affects how many bytes are sent, how much work the workers do to encode and recover the gradients, and how much error each update receives. The fastest setting for an entire run can differ from the setting that wins at a particular epoch. The project tests whether it is useful to combine settings over training. An \emph{epoch} is one pass through the training data. We first measure several fixed settings on the same image classification workload. We then use those timings to choose a schedule and train a new model once, applying each setting at its planned epoch. The comparison uses the fastest fixed configuration as its compressed baseline. Its full-precision baseline uses all-reduce, a collective that sums the original 32-bit floating-point (FP32) gradients across workers.
+
+The winning settings in the sweep used the same two-bit quantizer, encoding, and scaling rule. They differed in the number of gradient values sharing a scale. This makes the experiment a test of switching between two settings of one quantizer. We compare training time at the same number of updates and evaluate the trained models on the same held-out test images. A time saving with similar accuracy in this setting could free GPU time for other experiments on the same hardware.
+
+\section{Literature review}
+
+\citet{alistarh2017qsgd} introduced QSGD, a family of quantizers that trade communication cost for variation in the reconstructed gradient. Their core analysis uses the L2 norm as a scale, and their practical variants use groups of coordinates and maximum-magnitude scaling. They reported training ResNet-152 to full accuracy on ImageNet 1.8 times as fast as the full-precision system on 16 GPUs. Our implementation uses these stochastic rounding and scaling rules with fixed-width messages. We compare time over a fixed number of updates on a single node and check the resulting accuracy separately.
+
+\citet{wen2017terngrad} proposed TernGrad, which maps gradient values to three levels and uses layer-wise scaling and clipping to help control approximation error. Our 2-bit maximum-scaled setting has the same three possible reconstructed values within a group. In our setup, the groups are consecutive spans of the flattened gradient, and the scale is the largest magnitude in that span. \citet{vogels2019powersgd} pursue a different way to compress gradients. They send low-rank matrix factors that workers can aggregate with all-reduce. Coordinate quantization in our system gives each sender its own scale, so each receiver instead collects and reconstructs each sender's packet before taking the average.
+
+Whether compression speeds up a particular run depends on the system around it. \citet{li2020pytorch} describe how PyTorch DistributedDataParallel can overlap backward computation and communication by starting to exchange gradients as they become ready. \citet{agarwal2022utility} found compression speedups over optimized synchronous training in only six of more than 200 settings they evaluated. Encoding and decoding cost, the choice of collective, and how much communication can overlap with backward computation all matter. We use manual communication after backward in each method and measure completed training time alongside estimated traffic.
+
+\citet{agarwal2021accordion} proposed ACCORDION, which varies the amount of compression during training. It uses changes in gradient norms to identify phases that appear more sensitive to approximation. This motivates considering different settings at different stages. Our schedule is selected before the comparison run using measured epoch times from a fixed-setting sweep. It changes one property of QSGD at a planned epoch boundary. The experiment tests whether the resulting continuous run can outperform the fastest fixed setting chosen from the same sweep.
+
+\section{Models and methods}
+
+\subsection{Classifier, data, and training objective}
+
+EMNIST ByClass contains $28\times28$ grayscale images of handwritten digits and uppercase and lowercase letters, with 62 output classes \citep{cohen2017emnist}. The loader transposes the stored images to the intended orientation and maps their pixel intensities to $[-1,1]$. We reserve 69,793 images from the official training split for validation with split seed 42, leaving 628,139 training images. We choose the schedule using training times from the benchmark sweep. We evaluate the official 116,323-image test split once after fitting each model in the comparison.
+
+The classifier is a fully connected multilayer perceptron (MLP). It flattens each image to 784 inputs and uses hidden layers of widths 8,192, 8,192, 1,024, and 512, with a ReLU activation after each hidden layer. The last layer produces 62 scores. There are 82,494,014 weights and biases, whose 32-bit gradients occupy 329,976,056 bytes per worker. The dense layers give us a communication-intensive workload on a familiar image classification task.
+
+A softmax converts the model's scores to class probabilities. The cross-entropy loss for a batch is the mean negative log probability the model assigned to the correct label. Giving the correct class a higher probability reduces this loss. On a local batch $\mathcal B_r$ of $m$ examples, worker $r$ computes
+\[
+L_r(w)=-\frac{1}{m}\sum_{(x,y)\in\mathcal B_r}\log p_w(y\mid x),
+\qquad
+g_r=\nabla_w L_r(w).
+\]
+All workers start with a copy of the same weights and receive disjoint shards of each shuffled global batch. Each GPU sees 128 images per update, giving a global batch of 512 on four GPUs. The incomplete final batch of each epoch is dropped. For plain stochastic gradient descent (SGD), every replica applies the same update
+$w\gets w-\eta P^{-1}\sum_{r=1}^P\widehat g_r$,
+where $P$ is the number of workers and $\widehat g_r$ is worker $r$'s reconstructed gradient. In the FP32 control the update uses the full gradients. Evaluation combines loss and correct-prediction counts from disjoint shards and divides by the number of evaluated examples.
+
+\subsection{Gradient grouping and encoding}
+
+A \emph{communication bucket} is a chunk of the flat gradient sent by one collective call. A \emph{quantization group} is a smaller set of values inside that bucket that share one scale. These sizes are separate settings. The 32 MiB communication cap in the main experiment gives ten gradient exchanges per update. A quantization group of size $d=512$ puts a scale beside every 512 values inside each bucket. A group of $d=1{,}024$ uses about half as many scales.
+
+For a group $g$, our compressor uses either the L2 norm
+$a=\sqrt{\sum_i g_i^2}$ or the maximum magnitude $a=\max_i|g_i|$. Both choices make $|g_i|/a$ fall between zero and one. For nonzero $a$, the compressor multiplies this normalized magnitude by the number $s$ of positive quantization levels. It stochastically rounds to neighboring integers and restores the sign. The receiver multiplies each signed integer by $a/s$. A group of zeros reconstructs to zero. The experiments use $s=1,7,127$ at 2, 4, and 8 bits, respectively.
+
+At 2 bits there is one positive magnitude level. A value $g_i$ becomes $\operatorname{sign}(g_i)a$ with probability $|g_i|/a$ and becomes zero otherwise. For example, a gradient of 0.15 in a group with scale 0.50 becomes 0.50 with probability 0.30. Its expected reconstruction is $0.30\times0.50=0.15$. For a fixed gradient the conditional squared error is $a|g_i|-g_i^2$ in expectation. With maximum scaling, splitting the same group into smaller subgroups can only keep or lower its maximum magnitudes, which can reduce this error. It also requires more scale values. This trade-off provides a reason to test grouping during training, where the gradients themselves evolve.
+
+Packed encoding places four 2-bit codes or two 4-bit codes into a byte. At 8 bits, the current sweep stores each code as a signed byte. In the compressed path each worker sends the codes and FP32 scales in one packet per communication bucket. A collective called all-gather delivers all workers' packets to each worker. Each reconstructs the gradients, including its own, and averages them in FP32. The FP32 path uses all-reduce to sum gradients across workers and then divides by $P$. Both paths synchronize after the backward pass and before the SGD update.
+
+\subsection{Choosing and applying a schedule}
+
+Let $t_{j,e}$ be the measured training time of fixed quantization setting $j$ at epoch $e$ in the sweep. The fixed comparison uses the setting that minimizes $\sum_e t_{j,e}$. The schedule chooses the setting that minimizes $t_{j,e}$ separately at each of the four epochs. Each setting specifies bit width, scaling rule, group size, and encoding. The sweep supplies all four measurements for each candidate under the same training budget.
+
+Taking the minimum time from each epoch gives a retrospective estimate constructed from separate training runs. The scheduled test executes the resulting settings in one fresh training run. It keeps its model weights, optimizer, sampler progression, and per-worker random number generators across the boundary. In the selected schedule, each worker uses packed 2-bit maximum scaling throughout. Before epoch 3 the trainer changes the group size in the existing compressor from 1,024 to 512. Each worker makes the same change before its next gradient exchange, so packet layouts still match. Figure~\ref{fig:final-curves} shows the timing and loss of the continuous run.
+
+\subsection{Communication and runtime accounting}
+
+With $N$ gradient coordinates, each worker quantizes $O(N)$ values and reconstructs and sums $O(PN)$ values per update. For $C_b$ encoded bytes in a bucket, the receive buffers require $O(PC_b)$ bytes per worker, in addition to temporary arrays and the original gradients. A packed binary representation thus reduces traffic while leaving work on the sender and receiver. The packing operations, per-group scale computation, collective calls, and reconstruction all contribute to the training interval.
+
+An FP32 scale adds 32 bits per group. For a packed $b$-bit quantizer with full groups, the effective packet width is approximately $b+32/d$ bits per coordinate. For the selected quantizer it is 2.03125 bits with 1,024 values per scale and 2.0625 bits with 512. A small packet-size difference is therefore expected between the two settings. For comparison with all-reduce, let $B$ and $C$ be the original and encoded bytes per worker per step. The trainer models aggregate transmitted gradient traffic under ring collectives as $2(P-1)B$ for all-reduce and $P(P-1)C$ for compressed all-gather. These estimates count gradient exchange. Actual interconnect traffic depends on collective routing and was unavailable.
+
+Training time sums the training-only wall time of the slowest GPU in each epoch after waiting for its device work to finish. It includes data loading, forward and backward computation, communication and the optimizer step. Setup, warm-up, validation and final test evaluation are timed separately. Detailed diagnostic runs can add full-precision reference reductions and reconstruction-error computations. The selection and held-out timing comparisons here use benchmark mode without those additional operations.
+
+\section{Experiments and result analysis}
+
+\subsection{Benchmark protocol and fixed-configuration sweep}
+
+The main experiments used four NVIDIA RTX 6000 Ada GPUs on one node, PyTorch 2.13.0 with CUDA 13.0, and NCCL 2.29.7. They ran four epochs of plain SGD at learning rate 0.05 without momentum, weight decay or a learning-rate scheduler. The model and training shuffle use seed 0, and the compressor starts from seed 1000 with a separate stream per worker. Each run begins with 20 warm-up updates on a separate model. Each completed epoch processes 627,712 training images in 1,226 updates. Every method in the final comparison completes 4,904 updates. We use the same train and validation split across the sweep and comparison.
+
+The notebook sweep benchmarks FP32 all-reduce and 18 fixed QSGD configurations. It crosses three bit widths, two scale rules, and three group sizes. Its encoding rule uses packed codes at 2 and 4 bits and a signed byte at 8 bits. Table~\ref{tab:fixed-sweep} reports training time and final validation accuracy for each four-epoch run.
+
+\begin{table}[tb]
+    \centering
+    \caption{Fixed-setting sweep used to select the schedule. Each entry gives training seconds and final validation accuracy in percent. FP32 all-reduce took 168.68 seconds and reached 82.33\% validation accuracy.}
+    \label{tab:fixed-sweep}
+    \small
+    \begin{tabular}{@{}lrccc@{}}
+        \toprule
+        Scale & Group size & 2-bit packed & 4-bit packed & 8-bit integer \\
+        \midrule
+        Max & 256     & 129.91 / 82.31 & 142.87 / 82.32 & 158.44 / 82.36 \\
+        Max & 512     & \textbf{122.96} / 82.36 & 141.08 / 82.35 & 157.05 / 82.35 \\
+        Max & 1,024   & 123.19 / 82.38 & 141.82 / 82.36 & 156.36 / 82.31 \\
+        L2  & 256     & 132.25 / 82.69 & 144.30 / 82.38 & 159.27 / 82.32 \\
+        L2  & 512     & 128.29 / 82.82 & 145.61 / 82.33 & 158.68 / 82.29 \\
+        L2  & 1,024   & 129.94 / 82.98 & 149.83 / 82.38 & 159.06 / 82.32 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Every tested QSGD setting took less training time than the FP32 control in this sweep. All six 2-bit settings finished in 122.96--132.25 seconds, compared with 141.08--149.83 seconds at 4 bits and 156.36--159.27 seconds at 8 bits. These are comparisons of complete configurations because the codec changes at 8 bits. An earlier ten-epoch sweep explicitly matched both encodings at 8 bits. Each packed run took 49--72 seconds longer than its integer counterpart at the same packet size and with the same recorded validation accuracy. Removing the extra packing and unpacking operations motivated the signed-byte choice in the final sweep.
+
+The fixed winner was 2-bit max scaling with groups of 512. Within the 2-bit max settings, groups of 256 took 129.91 seconds and groups of 1,024 took 123.19 seconds. The 1,024 setting led epochs 1 and 2, whereas the 512 setting led epochs 3 and 4. Selecting those epoch minima in hindsight would sum to 122.34 seconds, 0.62 seconds below the 122.96-second fixed winner. The closest alternative fixed configuration was only 0.23 seconds slower. The sweep therefore identified a concrete switch to try, while its timing margins were small. The highest final validation accuracy in the sweep came from 2-bit L2 scaling with groups of 1,024 at 82.98\%. The selection rule optimizes training time, with validation accuracy used to interpret the trade-off.
+
+\subsection{Continuous scheduled run and held-out testing}
+
+The comparison trains three models from matched initial conditions. The FP32 model uses all-reduce throughout. The fixed QSGD model uses the 512 group size throughout. The scheduled model uses groups of 1,024 for epochs 1--2 and 512 for epochs 3--4. The notebook sweep used CUDA devices 4, 5, 6, and 7. All three held-out comparison runs used devices 2, 3, 6, and 7. Each run used four GPUs of the same model. We compare wall times across methods within the held-out experiment and use the earlier sweep to explain how the settings were chosen.
+
+\begin{table}[tb]
+    \centering
+    \caption{Matched four-epoch comparison. Each model evaluated all 116,323 held-out images. CE denotes mean cross-entropy. Training CE is the average over the final training epoch. Validation and test metrics use the final model.}
+    \label{tab:heldout}
+    \small
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{@{}lrrrrrrr@{}}
+        \toprule
+        Method & Train (s) & Train CE & Val. CE & Val. (\%) & Test CE & Test (\%) & Test (s) \\
+        \midrule
+        FP32 all-reduce & 168.19 & 0.533885 & 0.522535 & 82.3292 & 0.514316 & 82.5916 & 1.917 \\
+        Fixed QSGD & 140.80 & 0.531809 & 0.521020 & 82.3636 & 0.512432 & 82.5959 & 2.067 \\
+        Scheduled QSGD & \textbf{122.06} & 0.531405 & 0.520490 & 82.3650 & 0.512142 & 82.6199 & 1.614 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The scheduled run took 122.06 seconds of training, compared with 140.80 seconds for fixed QSGD and 168.19 seconds for FP32 all-reduce (Table~\ref{tab:heldout}). This is an observed saving of 18.74 seconds (13.31\%) relative to the selected fixed quantizer and 46.13 seconds (27.43\%) relative to all-reduce. Fixed QSGD used 16.29\% less training time than all-reduce. The scheduled run was fastest at each of the four epochs in the comparison.
+
+The models' learning curves were close. The scheduled run's mean training loss fell from 1.4541 in epoch 1 to 0.5314 in epoch 4, compared with 0.5318 for fixed QSGD and 0.5339 for FP32 at the same budget. Scheduled QSGD achieved 82.6199\% test accuracy with mean test cross-entropy 0.512142. It correctly classified 28 more test images than fixed QSGD and 33 more than FP32 out of 116,323. The corresponding improvements of 0.0241 and 0.0284 percentage points are small. These point estimates support comparable classification quality in the observed trials. They leave the difference in expected accuracy across seeds unresolved.
+
+\begin{figure}[tb]
+    \centering
+    \includegraphics[width=\linewidth]{scheduled-training.pdf}
+    \caption{Observed training time and training cross-entropy for the three fresh comparison runs. The dotted line marks the scheduled change from 1,024 to 512 values per scale before epoch 3. Table~\ref{tab:heldout} reports the final held-out results.}
+    \label{fig:final-curves}
+\end{figure}
+
+\subsection{What the measurements establish}
+
+The scheduled run demonstrates that the trainer can change quantization settings within one optimization trajectory and complete a full held-out evaluation. Its speed advantage in this comparison is larger than the 0.62-second difference suggested by the sweep. First, the selected fixed method took 122.96 seconds in the sweep and 140.80 seconds in the held-out experiment, on different GPU subsets. The scheduled run's 122.06 seconds is close to the original fixed timing. Second, in epochs 3 and 4 both QSGD runs used the same 512 group size, and their training times still differed by 3.58 and 4.60 seconds. The 13.31\% saving describes the observed comparison. The size of the effect attributable to the switch remains unresolved.
+
+Each method issued 49,040 optimizer-gradient collective calls. Estimated aggregate traffic was 9.709 TB with FP32 all-reduce, 1.252 TB with fixed QSGD and 1.242 TB with scheduled QSGD. The scheduled run used 87.21\% fewer modeled bytes than all-reduce. Its reduction relative to fixed QSGD was only 0.76\%. That small difference is consistent with changing the number of scale values while keeping the code width fixed. Phase timing and repeated matched measurements would help identify how much of the runtime difference came from scale computation, codec work, collective time or conditions on the node.
+
+An earlier experiment illustrates the dependence on the workload. On two GPUs with a wider 353.29-million-parameter MLP and smaller communication buckets, the best recorded QSGD variant took 5,809.68 seconds versus 2,987.60 seconds for all-reduce at the same update count. That version also used separate collectives for the scales and codes. Differences in the network, model size, process count and implementation prevent attributing the change in ranking to any single factor. The result is consistent with the systems findings of \citet{agarwal2022utility}. The current four-GPU comparison shows a smaller speedup over FP32 than the 1.8-fold result reported by \citet{alistarh2017qsgd}, with different hardware, datasets and evaluation criteria.
+
+The held-out experiment includes one repetition per method, one model seed and one dataset. It uses the winner of a single sweep as its fixed control. A stronger test would randomize the trial order across repeated runs on the same GPU placement and evaluate both fixed group sizes alongside the schedule. Those measurements would help determine whether the schedule's average timing advantage persists and how much its accuracy varies.
+
+\section{Conclusion}
+
+This project tested whether the choice of gradient quantization setting can change across training in a way that helps overall performance. A fixed-setting sweep identified two promising group sizes for packed 2-bit maximum-scaled QSGD. Switching from groups of 1,024 to groups of 512 before epoch 3 produced a continuous four-epoch run with the lowest observed training time and similar held-out accuracy among the three methods tested. The small timing gap in the selection sweep and variation in the fixed run's timing show why the schedule should be evaluated as a complete training procedure. The reported comparison establishes feasibility and an observed gain for this workload. It leaves the size and reliability of that gain for repeated matched measurements.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\clearpage
+\appendix
+\section{Run records and timing details}
+\label{sec:records}
+
+The selection results are recorded in \code{4-gpu-sweep-2.json} and summarized by \code{experiments.ipynb}. The best fixed setting is record \code{76e05a05d8734967ab4f52f532d49fa9}. Record \code{b6f25ae2ee2f463c831937dbdf879b3b} supplies the first two epoch winners. The earlier matched encoding comparison is in \code{big_NN_10.json}, and the historical two-GPU comparison is in \code{experiment_results_big_NN.json}.
+
+The three held-out records are in \code{epoch-quantization-comparison.json}. Their ID prefixes are \code{fc290762} for FP32 all-reduce, \code{7f2521d3} for fixed QSGD, and \code{60cf2b58} for scheduled QSGD. The file also contains a separate two-GPU run. The three listed records use the same four GPUs, learning rate and training budget. Table~\ref{tab:epoch-times} lists the training times from the held-out records used in Figure~\ref{fig:final-curves}.
+
+\begin{table}[h]
+    \centering
+    \caption{Training-only time per epoch in the held-out comparison. The last column gives the number of gradient values sharing a scale in the scheduled run.}
+    \label{tab:epoch-times}
+    \small
+    \begin{tabular}{@{}rrrrr@{}}
+        \toprule
+        Epoch & FP32 (s) & Fixed (s) & Scheduled (s) & Scheduled group size \\
+        \midrule
+        1 & 42.03 & 36.60 & 30.16 & 1,024 \\
+        2 & 41.99 & 34.84 & 30.74 & 1,024 \\
+        3 & 42.05 & 34.58 & 31.00 & 512 \\
+        4 & 42.12 & 34.77 & 30.16 & 512 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+To reproduce the comparison, run \code{compare_quantization_schedule.py} from the project with four visible GPUs and the EMNIST data directory. The script sets the four-epoch budget, evaluates the official test split after training, and stores the full configurations and epoch histories. The figure can be regenerated from these archived records with \code{plot_scheduled_training.py}.
+
+\end{document}
+
+% Previous report draft preserved for reference.
+% \documentclass{article}
+%
+% \usepackage[main,preprint]{neurips_2026}
+% \usepackage[T1]{fontenc}
+% \usepackage{amsmath,amsfonts}
+% \usepackage{booktabs}
+% \usepackage{graphicx}
+% \usepackage{microtype}
+% \usepackage[hidelinks]{hyperref}
+% \usepackage{url}
+%
+% \makeatletter
+% \renewcommand{\@noticestring}{COSC 6368 Course Project, Fall 2026.}
+% \makeatother
+%
+% \title{Gradient Quantization for Efficient Device-to-Device Communication during Neural Network Training}
+% \author{Nicholas Anderson \\
+% Department of Computer Science \\
+% University of Houston}
+%
+% \newcommand{\code}[1]{\nolinkurl{#1}}
+%
+% \begin{document}
+% \maketitle
+%
+% \begin{abstract}
+% Past research has shown that using multi-GPU architectures for training machine learning models can lead to a large reduction in overall training time. However, slow device-to-device transfers lead to large communication overhead, taking up a substantial portion of training time. In sychronous data-parallel training performing lossy compression of the gradients before device communication can lead to much smaller messages, leading to a reduction in training time despite compression and decompression overhead. We implement bucketed stochastic gradient quantization in a PyTorch trainer and compare it with FP32 all-reduce and all-gather on the EMNIST dataset. In a four-GPU benchmark, packed 2-bit QSGD reached 82\% validation accuracy in 133.10 seconds versus 176.10 seconds for FP32 all-reduce, with 1.29 versus 9.71 TB of estimated aggregate gradient traffic. The two models achieve 82.91\% and 82.60\% test accuracy respectively on the official test split. A 36-setting ablation and a historical two-GPU comparison show that aggresive compression leads to faster training, with no impact to validation accuarcy.
+%
+% This work was done solely by Nicholas Anderson. I developed the distributed training and measurement code, configured and ran the experiments, analyzed the results in the experiment notebook, and wrote the report.
+% \end{abstract}
+%
+% \section{Introduction and problem description}
+%
+% In synchronous data parallelism, GPUs hold replicas of a neural network, compute gradients on different trainign samples, and exchange those gradients before updating their parameters. The compute per GPU is reduced by a factor equal to the number of parallel workers, however the size of the gradient still depends on the model. This can limit the useful throughput of multi-GPU systems, as large device communications dominate runtime. Utilizing lossy quantization of gradient values has been shown to efficiently reduce overall training runtime by reducing this communication overhead, despite introducing quantization and reconstruction overhead. A lossy quantization algorithm must generate and reconstruct packets fast enough to offset the time saved by reducing communication overhead. 
+%
+% Lossy reconstruction inherently changes the optimizer input, which may have an affect on the number of steps required to achieve a given accuracy. Stochastic gradient quantization was first introduced by \citet{alistarh2017qsgd}, rounding values in a way such that the reconstrued value equals the original data value in expectation. This method has been show to be an effective method for reducing communication overhead in data-parallel training. However, lossy reconstruction changes the input into the optimizer, which can have downstream effects on convergence rate. This can lead to more training iterations required before a validation accuracy target is reached, increasing runtime and potentially offsetting communication savings. 
+%
+% This research seeks to determine the cost of performing this quantization to different bit levels and stochastic quantization techniques. The purpose of this is to find patterns which different quantization methods are optimal throughout the training process. To determine this we compare error metrics, accuracy difference, and runtime per epoch across 36 quantization variants to find the combination of quantization methods which lead to the fastest training. Initially, the purpose was to implement multiple methods where they perform best, to further increase training time compared to using the singular best method. However we found that a single method, two-bit quantization using l2 norm scaling, scale grouping of 256, with a packed encoding scheme led to the best results across all epochs. Therefore our results show these findings, comparing this method of quantization to many others to show that this method leads to the highest runtime gains across all quantization variants.
+%
+% % Initially, the purpose was to implement multiple methods into a single training process where it is most commonly optimal, however we found that a single method, two-bit quantization using l2 norm scaling has the greatesr reduction in per epoch timing, while not requiring additional epochs to reach a given validation target.
+%
+% % This project asks when a practical, fixed-width implementation of QSGD shortens training on an image classification workload. We use a common training loop for two FP32 controls and the lossy path, and compare them at the same step count and at an epoch-end accuracy target. We vary bit width, scale grouping, normalization, and encoding, then use separate diagnostic runs to measure where the time goes and how much error remains in the averaged update. The contribution is an instrumented implementation and a controlled study of these choices on a single node.
+%
+% % Previous literature review
+% % \section{Literature review}
+% %
+% % \citet{alistarh2017qsgd} introduced stochastic gradient quantization with unbiased reconstruction and a bound that trades precision for variance. Their sparse coding and bucketing reduce communication, and their system trained ImageNet ResNet-152 to full accuracy 1.8 times as fast as its FP32 counterpart on 16 GPUs. That result depends on the model and communication stack. Here, we isolate the effect of fixed-width packing and scale metadata, with both an FP32 all-gather transport control and an FP32 all-reduce training control.
+% %
+% % \citet{wen2017terngrad} quantized gradients to ternary values using maximum-magnitude scaling, and introduced layer-wise quantization and clipping to limit the influence of large entries. Our 2-bit maximum-scale condition uses the same three reconstruction levels within each group, while the scale grouping and training loop differ. Our 2-bit L2 condition uses an L2 scale, and the sweep extends to 4 and 8 bits. \citet{vogels2019powersgd} instead communicate low-rank factors that can be aggregated with all-reduce. That design reduces the all-gather scaling penalty discussed here, but its approximation and encode cost differ from those of coordinate quantization.
+% %
+% % \citet{li2020pytorch} describe PyTorch DDP's practice of starting communication on ready gradient buckets during backward. \citet{agarwal2022utility} found compression speedups over optimized synchronous training in only six of more than 200 evaluated settings. They identify codec overhead, collective requirements, and overlap as determinants of runtime. Our post-backward synchronization makes the codec and collective costs visible on the step's critical path. It also narrows the comparison to the explicit synchronization paths evaluated here. The measurements below connect that systems trade-off to training loss, validation-target attainment, and gradient reconstruction error.
+%
+% \section{Literature review}
+%
+% \citet{alistarh2017qsgd} derive QSGD's unbiased stochastic rounding with an L2 scale in \S3.1 and describe fixed-size groups and maximum-magnitude scales in \S4. Our sweep uses both scaling rules at 2, 4, and 8 bits, with 256, 512, or 1,024 values per scale. The 2-bit maximum-scale variant uses the three reconstruction levels of TernGrad \citep{wen2017terngrad}, applied here to fixed-size groups. The published TernGrad system also uses layer-wise scaling and gradient clipping. The sweep's packed and signed-byte encodings are two ways of transmitting the same quantized codes. Comparing them separates quantizer precision from the time spent packing, transferring, and decoding the message.
+%
+% The smallest message need not produce the shortest training run. \citet{vogels2019powersgd} use low-rank factors that can be summed by all-reduce, and \citet{li2020pytorch} show how PyTorch overlaps gradient communication with backward computation. \citet{agarwal2022utility} found wall-clock speedups from compression in only six of more than 200 settings compared with optimized synchronous training. These results motivate measuring actual training time against FP32 all-reduce and FP32 all-gather, alongside byte counts and validation accuracy. Matched runs let us identify the fastest fixed configuration at a common update budget and check time to a common validation target.
+%
+% \citet{agarwal2021accordion} proposed ACCORDION, which changes the compression rate when gradient norms indicate a phase that is especially sensitive to gradient approximation. This motivates asking whether the best quantizer changes often enough to justify switching settings within one run. In our ten-epoch sweep (Table~\ref{tab:sweep}), packed 2-bit L2 QSGD with 256 values per scale had the lowest total training time and led in seven epochs. Adding the fastest recorded time at each epoch gives 290.42 seconds, compared with 295.66 seconds for the best fixed setting, a difference of only 1.8\%. This estimate combines timings from independent runs, so the runtime and accuracy of a run that actually switches quantizers remain unmeasured.
+%
+% \section{Models and methods}
+%
+% \subsection{Classifier, loss, and synchronous update}
+%
+% EMNIST ByClass consists of $28\times28$ grayscale images labeled as one of 62 digits, uppercase letters, or lowercase letters \citep{cohen2017emnist}. The loader transposes the stored images to the intended orientation and maps pixel values to $[-1,1]$. The main classifier flattens each image and uses a dense FP32 MLP with widths $784\to8191\to8192\to1024\to512\to62$, with ReLU after each hidden layer. This gives 82,485,037 trainable parameters, or 329,940,148 gradient bytes per replica per step. The large dense layers create a substantial communication load within a tractable image task.
+%
+% Rank zero broadcasts the starting parameters. With $P$ workers and a local batch of $m$ examples per worker, rank $r$ computes the mean cross-entropy $L_r$ and gradient $g_r$ at common parameters $w$:
+% \begin{equation}
+%   L_r(w)=-\frac{1}{m}\sum_{i\in\mathcal B_r}
+%        \log\!\left(\operatorname{softmax}(f_w(x_i))_{y_i}\right),
+%   \qquad g_r=\nabla_w L_r(w).
+% \end{equation}
+% All ranks follow the same seeded shuffle and process disjoint shards of each global mini-batch. The final incomplete global batch is dropped. With exact synchronization, every rank applies $w\gets w-\eta P^{-1}\sum_r g_r$. The compressed path averages the reconstructed gradients $Q(g_r)$, including the local worker's reconstruction. During evaluation, ranks process disjoint shards without padding and combine summed loss and correct predictions by sample count.
+%
+% After each backward pass the trainer flattens the gradients, slices the flat array into communication buckets, and restores averaged buckets to parameter gradients before the optimizer step. The two FP32 paths either sum in place with NCCL all-reduce and divide by $P$, or all-gather the peer buffers and average them locally. The compressed path quantizes each bucket, gathers packets, then decodes and accumulates them in FP32. All three paths use the same training loop and synchronize after backward.
+%
+% \subsection{Stochastic quantization and packet layout}
+%
+% Let $g$ contain one group of $d$ gradient coordinates within a communication bucket. Let $a$ be either $\lVert g\rVert_2$ or $\lVert g\rVert_\infty$, and $s$ be the number of positive magnitude levels. For $a>0$, the signed code $q_i$ and reconstructed value $Q_i(g)$ are
+% \begin{equation}
+%   u_i=\frac{s|g_i|}{a},\quad
+%   q_i=\operatorname{sgn}(g_i)\bigl(\lfloor u_i\rfloor+Z_i\bigr),\quad
+%   Z_i\sim\operatorname{Bernoulli}(u_i-\lfloor u_i\rfloor),\quad
+%   Q_i(g)=\frac{a}{s}q_i.
+% \end{equation}
+% A zero group reconstructs as zero. The default $s$ values are 1, 7, and 127 for 2, 4, and 8 bits, respectively. Adjacent-level stochastic rounding has $\mathbb E[Q(g)\mid g]=g$ in exact arithmetic. With L2 scaling, the QSGD bound on expected squared group error is $\min(d/s^2,\sqrt d/s)\lVert g\rVert_2^2$ \citep{alistarh2017qsgd}. Smaller groups allow scales to reflect local gradient magnitudes, with extra scale bytes for each new group.
+%
+% Packed encoding stores $b$ bits per signed code, while integer encoding stores one signed byte per code at every quantization width. Both store one FP32 scale per group. In the current fixed-width implementation the scale bytes precede the codes in one aligned packet per communication bucket, ready for a single all-gather. The implementation also contains a CPU reference Elias codec with variable packet lengths and padded gathers. The reported sweep uses the two fixed-width GPU paths.
+%
+% \subsection{Communication cost and measurement}
+%
+% For full groups, packed encoding uses approximately $b+32/d$ bits per coordinate including the scale. Let $B$ and $C$ be total original and encoded bytes per rank per update. For $P>1$, the trainer's aggregate ring traffic estimates are $2(P-1)B$ for FP32 all-reduce, $P(P-1)B$ for FP32 all-gather, and $P(P-1)C$ for compressed all-gather. The last estimate beats all-reduce in bytes when $C/B<2/P$. For 2-bit codes with $d=256$, the encoded packet is approximately $2.125/32$ of the original size, yielding an estimated $7.53\times$ traffic reduction against all-reduce at $P=4$. Reported traffic uses decimal TB and covers optimizer gradient exchanges. It is a ring estimate derived from message sizes and collective types. Link counters and the actual NCCL routing were unavailable.
+%
+% For $N$ gradient coordinates per replica, each rank quantizes $O(N)$ coordinates and decodes and accumulates $O(PN)$ coordinates per step. For an encoded communication bucket of $C_b$ bytes, receive storage grows as $O(PC_b)$ per rank, in addition to dense gradient and scratch buffers. Wall-clock benefit depends on the collective time saved relative to the added encode, decode, and aggregation work. A smaller packet can leave launch costs and dense reconstruction largely intact.
+%
+% \section{Experiments and result analysis}
+% \label{sec:experiments}
+%
+% \subsection{Protocol}
+%
+% The main records used one process per GPU on a single node with four NVIDIA RTX 6000 Ada GPUs, NCCL 2.29.7, and PyTorch 2.13.0 with CUDA 13.0. The same seeded split reserves 69,793 of the 697,932 official training examples for validation, leaving 628,139 training indices. With 128 examples per rank, each full epoch processes 627,712 examples in 1,226 updates. The runs use plain SGD with zero momentum and weight decay, a fixed learning rate, 16 MiB FP32 communication buckets, and 20 warm-up steps on a separate model. The optimizer and compression seeds are 0 and 1000, and the split seed is 42. The 82\% and 95\% target suites use a learning rate of 0.05. The fixed-budget factorial sweep uses 0.01 and a different set of four GPUs on the same node. Comparisons are paired within each suite.
+%
+% Benchmark training time sums the training-loop wall time of the slowest rank in each epoch, including data loading and device completion. Validation and setup are outside that total. Time to target is elapsed time from the start of timed training through the first qualifying epoch-end validation. Separate diagnostic trials use CUDA events and reference gradient reductions. Each main configuration has one recorded benchmark at one seed, so reported differences are descriptive. The notebook can replay or analyze saved configurations. Its active diagnostic preset caps data and steps, so the full-run configurations come from the archive metadata.
+%
+% \subsection{Runtime and validation-target attainment}
+%
+% \begin{table}[tb]
+%   \centering
+%   \caption{Full-data benchmark comparisons at learning rate 0.05. Loss and validation accuracy are from the final epoch. All 82\% runs reached the target after 4,904 updates. Both 95\% runs used 24,520 updates and exhausted their budget. Traffic is the estimated aggregate gradient exchange, denoted as TB as and is measured in terabytes.}
+%   \label{tab:targets}
+%   \small
+%   \setlength{\tabcolsep}{4.5pt}
+%   \begin{tabular}{@{}llrrrrr@{}}
+%     \toprule
+%     Target & Method & Train (s) & To target (s) & Train loss & Val. (\%) & TB \\
+%     \midrule
+%     82\% & FP32 all-reduce & 169.46 & 176.10 & 0.5324 & 82.41 & 9.71 \\
+%           & FP32 all-gather & 345.09 & 349.23 & 0.5324 & 82.36 & 19.42 \\
+%           & QSGD & 129.33 & 133.10 & 0.5170 & 82.79 & 1.29 \\
+%     \addlinespace
+%     95\% & FP32 all-reduce & 852.01 & -- & 0.3431 & 85.45 & 48.54 \\
+%           & QSGD & 747.37 & -- & 0.3243 & 85.60 & 6.45 \\
+%     \bottomrule
+%   \end{tabular}
+% \end{table}
+%
+% Table~\ref{tab:targets} compares the FP32 controls to 2-bit L2 quantization with packed encoding and 256 coordinates per scale, denoted QSGD in the remaining figures and tables unless otherwise specified. QSGD reached the 82\% target $1.32\times$ as fast as all-reduce and $2.62\times$ as fast as all-gather in elapsed time. All three crossed at the same validation boundary, so this difference comes from faster work per epoch. Each method made 20 optimizer-gradient collective calls per update. At four workers, the ring model assigns all-gather twice the traffic of all-reduce, and all-reduce was the faster FP32 control.
+%
+% The longer experiment tested the same QSGD setting and all-reduce at a 95\% target. After 20 epochs QSGD reduced training time by 12.3\% and ended at 85.60\% validation accuracy, versus 85.45\% for all-reduce. Neither attained 95\%, so the observation supports a fixed-budget speed comparison. Training loss fell from 1.446 to 0.324 for QSGD and from 1.455 to 0.343 for all-reduce (Figure~\ref{fig:curves}). The modest validation advantages in both suites are observations on a single seed.
+%
+% \begin{figure}[tb]
+%   \centering
+%   \includegraphics[width=\linewidth]{learning-curves.pdf}
+%   \caption{(a) Training cross-entropy in the 20-epoch comparison. (b) Validation accuracy at each completed epoch in the 82\% comparison. Elapsed time includes training and validation, and the dashed line marks the configured threshold.}
+%   \label{fig:curves}
+% \end{figure}
+%
+% \subsection{Held-out test accuracy}
+% \label{sec:test}
+%
+% The archived suites disabled test evaluation, so we ran a separate matched pair with the 82\% suite's all-reduce and QSGD configurations. Each rerun completed the same four epochs and 4,904 updates, then evaluated all 116,323 images in the official EMNIST ByClass test split once. FP32 all-reduce achieved 82.60\% test accuracy and 0.5129 test cross-entropy. QSGD achieved 82.91\% and 0.4999, respectively. The reruns reproduced the archived training losses and validation accuracies. The 0.31 percentage-point test difference describes this seed and training budget.
+%
+% Training time in this pair was 178.58 seconds for QSGD and 170.49 seconds for all-reduce, reversing the archived ranking. The training interval ends before test evaluation. QSGD's rerun epoch times ranged from 39.39 to 48.18 seconds, versus 31.63 to 33.06 seconds in its archived benchmark. Without phase measurements for the reruns, the source of that variation remains unresolved.
+%
+% \subsection{Quantizer and encoding ablation}
+%
+% \begin{table}[tb]
+%   \centering
+%   \caption{Ten-epoch factorial sweep at learning rate 0.01. Each compressed row summarizes six runs across two scales and three group sizes. Seconds and TB are medians across settings. Validation ranges show the minimum and maximum final accuracy.}
+%   \label{tab:sweep}
+%   \small
+%   \begin{tabular}{@{}lrrl@{}}
+%     \toprule
+%     Method or encoding & Train (s) & TB & Val. (\%) \\
+%     \midrule
+%     FP32 all-reduce & 425.95 & 24.27 & 80.071 \\
+%     FP32 all-gather & 905.50 & 48.54 & 80.067 \\
+%     \addlinespace
+%     2-bit integer & 356.23 & 12.23 & 80.011--80.227 \\
+%     2-bit packed  & 318.45 & 3.13  & 80.011--80.227 \\
+%     4-bit integer & 354.36 & 12.23 & 80.017--80.067 \\
+%     4-bit packed  & 325.85 & 6.16  & 80.017--80.067 \\
+%     8-bit integer & 358.99 & 12.23 & 80.061--80.078 \\
+%     8-bit packed  & 419.63 & 12.23 & 80.061--80.078 \\
+%     \bottomrule
+%   \end{tabular}
+% \end{table}
+%
+% The 36 compressed runs cross $b\in\{2,4,8\}$, $d\in\{256,512,1024\}$, L2 and maximum scales, and integer and packed encoding. Each run completed 12,260 updates. Thirty-three settings finished faster than all-reduce and all finished faster than all-gather. The fastest observed configuration, 2-bit L2 packed with 256 coordinates per scale, took 295.66 seconds versus 425.95 and 905.50 seconds for the controls, with 80.060\% validation accuracy. Final training losses for those three runs were 0.619, 0.623 and 0.624, respectively. Table~\ref{tab:full-sweep} lists the complete sweep.
+%
+% At fixed bit width, group size, and normalization, the encoding pairs had identical recorded training and validation metrics at each epoch. Both codecs preserve the same quantized indices. Packing saves wire bytes at 2 and 4 bits. At 8 bits it uses the same packet size as integer encoding, and packing took 49.45 to 72.28 seconds longer in all six matched pairs. This constant-byte comparison points to the cost of the packing path. Increasing the 2-bit L2 packed group from 256 to 512 and 1,024 lowered estimated traffic from 3.223 to 3.129 and 3.081 TB, while training time was 295.66, 425.62, and 330.42 seconds. Repeated trials would be needed to attribute that timing variation to the grouping itself.
+%
+% Three additional benchmark trials repeated a 12-update workload with the same main model and fixed seed. With maximum scaling, 2-bit codes, groups of 256, and integer encoding, the training times were $0.409\pm0.018$ seconds for QSGD, $0.511\pm0.014$ for all-reduce, and $0.917\pm0.003$ for all-gather (mean $\pm$ sample standard deviation). These short trials measure runtime variation under a matched workload, with no variation in the optimization seed.
+%
+% \subsection{Timing, reconstruction error, and a slower regime}
+%
+% \begin{table}[tb]
+%   \centering
+%   \caption{Selected four-epoch diagnostic phase totals in seconds. Gradient collective time covers the optimizer path. Reference reductions and error calculations are additional instrumentation.}
+%   \label{tab:phases}
+%   \small
+%   \begin{tabular}{@{}lrrr@{}}
+%     \toprule
+%     Phase & FP32 all-reduce & FP32 all-gather & QSGD \\
+%     \midrule
+%     Gradient collectives & 147.32 & 313.15 & 31.60 \\
+%     Encode and decode & -- & -- & 51.52 \\
+%     Reference reductions & -- & -- & 145.05 \\
+%     Error calculations & 3.26 & 3.32 & 62.29 \\
+%     Total training with diagnostics & 207.93 & 382.37 & 359.74 \\
+%     \bottomrule
+%   \end{tabular}
+% \end{table}
+%
+% The phase measurements show where compression saves time (Table~\ref{tab:phases}). QSGD spent 31.60 seconds in gradient collectives and 51.52 seconds on encoding and decoding, compared with 147.32 seconds for the all-reduce collective alone. Its diagnostic reference reductions and error calculations added more than 200 seconds of measured work. The benchmark comparison uses separate trials without those probes.
+%
+% Local reconstruction error compares each decoded packet with its rank's original gradient, while aggregate error compares the gradient passed to the optimizer with the mean of the same original gradients. At the 82\% target the pooled elementwise MSE was $1.10\times10^{-6}$ before averaging and $2.75\times10^{-7}$ after averaging. The approximate fourfold reduction is consistent with averaging independently rounded, conditionally unbiased gradients over four workers. Output-layer weight RMSE was 0.0241 locally and 0.0120 after averaging, compared with pooled values of 0.00105 and 0.000525. The aggregate metric weights each coordinate equally, so it can understate the error in small tensors.
+%
+% An earlier two-GPU suite provides a slower case. At 24,530 matched updates on a 353.29-million-parameter MLP, 2-bit L2 packed QSGD took 5,809.68 seconds compared with 2,987.60 seconds for all-reduce and 3,375.06 seconds for all-gather. QSGD used 4.60 TB of estimated traffic compared with 69.33 TB for either FP32 control. The 4 MiB communication buckets led to 337 gradient collectives per update for each FP32 control. That version of the packed path issued 674 collectives, consistent with separate scale and code exchanges. Model size, device count, communication bucket size, and codec implementation all changed between suites, so this comparison shows a slowdown whose individual causes remain unmeasured.
+%
+% The four-GPU target speedup is smaller than the 1.8-fold time-to-accuracy result reported by \citet{alistarh2017qsgd} on a different model, platform, and target. The coexistence of speedups and slowdowns is consistent with \citet{agarwal2022utility}, who show that communication savings must be judged against codec overhead and the available overlap. The present results use one node, one image task, and explicit post-backward controls. Testing against overlapping DDP, repeating seeds and timings, and measuring physical link utilization would establish how far the measured advantage extends.
+%
+% \section{Conclusion}
+%
+% Grouping gradients in sets of 256 and packing 2-bit L2 codes reduced estimated communication by $7.53\times$ versus FP32 all-reduce on four GPUs. The archived target benchmark converted that reduction into a 24.4\% elapsed-time saving at the same update count, while the held-out reruns reproduced the quality results and reversed the training-time ranking. The factorial sweep showed that precision and wire encoding can affect runtime independently. These results support evaluating a gradient codec with repeated wall-clock trials and a common quality criterion alongside the byte count.
+%
+% \bibliographystyle{plainnat}
+% \bibliography{references}
+%
+% \clearpage
+% \appendix
+% \section{Archived runs and sweep results}
+% \label{sec:archive}
+%
+% The 82\% and 95\% suites use \code{2-bit_256_L2_packed.json} and \code{2-bit_256_L2_packed_95-val.json}. For training time and loss, select completed full-data benchmark records. For Table~\ref{tab:phases}, select the corresponding completed full-data diagnostic records from the 82\% file. The factorial suite uses \code{big_NN_10.json}, the short replicates use \code{big_NN_6.json} through \code{big_NN_8.json}, and the historical two-GPU comparison uses \code{experiment_results_big_NN.json}. Each archive record stores the training configuration, epoch history, and measured summaries. The trainer accepts the record's configuration through \code{--config} after setting the dataset and output paths. The notebook can reload the archive with \code{RUN = None}.
+%
+% The supplementary \code{held-out-results.json} records the test reruns. To reproduce them, use the full-data benchmark all-reduce and QSGD configurations from the 82\% archive, set \code{epochs=4}, \code{stop_on_target=false}, and \code{evaluate_test=true}, and retain the original split and optimizer settings. Figure~\ref{fig:curves} is generated by \code{plot_learning_curves.py} from the two target archives.
+%
+% \input{sweep-table}
+%
+% \end{document}

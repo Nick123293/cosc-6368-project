@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from math import ceil
 import socket
 from string import ascii_lowercase
 
@@ -13,6 +14,7 @@ from torch.utils.data import TensorDataset
 from distributed_training import (
     ExperimentConfig,
     GradientSynchronizer,
+    QuantizationStage,
     broadcast_model,
     create_datasets,
     create_eval_loader,
@@ -352,6 +354,66 @@ def test_gloo_training_matches_equivalent_global_batch_and_stops_on_target(tmp_p
         single["experiment_id"],
         distributed["experiment_id"],
     }
+
+
+def test_scheduled_qsgd_changes_grouping_at_epoch_boundaries(tmp_path):
+    config = ExperimentConfig(
+        dataset="synthetic",
+        device="cpu",
+        num_gpus=0,
+        train_size_limit=4,
+        validation_size_limit=4,
+        evaluate_test=False,
+        local_batch_size=2,
+        hidden_dims=(32,),
+        epochs=10,
+        warmup_steps=1,
+        synchronization="compressed_allgather",
+        quantization_bits=2,
+        normalization="max",
+        quantization_bucket_size=1024,
+        quantization_schedule=(QuantizationStage(3, "l2", 256), QuantizationStage(10, "max", 256)),
+        output_file=tmp_path / "scheduled.json",
+    )
+
+    result = run_experiment(config)
+    expected = [("max", 1024)] * 2 + [("l2", 256)] * 7 + [("max", 256)]
+    history = result["epoch_metrics"]
+    assert len(history) == len(expected)
+    for epoch, ((normalization, size), row) in enumerate(zip(expected, history), start=1):
+        assert row["epoch"] == epoch
+        assert row["step"] == epoch * 2
+        assert row["quantization"] == {"normalization": normalization, "bucket_size": size}
+        groups_per_step = ceil(result["model_metadata"]["total_parameters"] / size)
+        assert row["communication"]["normalization_bytes"] == 2 * groups_per_step * 4
+    assert result["summary"]["training_runtime"] == pytest.approx(sum(row["training_runtime"] for row in history))
+    assert run_experiment(config, resume=True)["experiment_id"] == result["experiment_id"]
+
+
+def test_automatic_encoding_matches_explicit_benchmark_and_resumes(tmp_path):
+    config = ExperimentConfig(
+        dataset="synthetic",
+        device="cpu",
+        num_gpus=0,
+        train_size_limit=4,
+        validation_size_limit=4,
+        evaluate_test=False,
+        local_batch_size=4,
+        epochs=1,
+        hidden_dims=(8,),
+        synchronization="compressed_allgather",
+        quantization_bits=8,
+        output_file=tmp_path / "encoding.json",
+    )
+    explicit = replace(config, encoding="integer")
+    benchmark = run_experiment(explicit)
+    assert run_experiment(config, resume=True)["experiment_id"] == benchmark["experiment_id"]
+
+    diagnostic = replace(config, mode="diagnostic")
+    results = run_experiments((explicit, diagnostic), benchmark_diagnostics=True, resume=True)
+    assert len(results) == 2
+    assert results[0]["experiment_id"] == benchmark["experiment_id"]
+    assert results[1]["configuration"]["encoding"] == "integer"
 
 
 def test_single_device_diagnostics_have_separate_benchmark_trials(tmp_path):

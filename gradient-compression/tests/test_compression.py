@@ -1,3 +1,4 @@
+from dataclasses import replace
 import math
 
 import pytest
@@ -105,19 +106,31 @@ def test_quantization_levels_must_fit_signed_encoding(levels, bits):
         QSGDCompressor(levels=levels, bits=bits)
 
 
-def test_eight_bit_integer_and_subbyte_packed_wire_sizes():
+@pytest.mark.parametrize(
+    ("bits", "encoding", "expected_bytes"), [(2, "packed", 9), (4, "packed", 17), (8, "integer", 33)]
+)
+def test_qsgd_selects_the_default_encoding_for_bit_width(bits, encoding, expected_bytes):
     gradient = torch.linspace(-1, 1, 33)
-    for encoding, levels, bits, expected_bytes in [
-        ("integer", 127, 8, 33),
-        ("packed", 7, 4, 17),
-        ("packed", 1, 2, 9),
-    ]:
-        compressor = QSGDCompressor(levels=levels, bits=bits, encoding=encoding)
+    config = replace(ExperimentConfig(compression="qsgd"), quantization_bits=bits)
+    levels = (1 << (bits - 1)) - 1
+    for compressor in (create_compressor(config), QSGDCompressor(levels=levels, bits=bits)):
         packet = compressor.compress(gradient)
-        assert packet.payload.element_size() * packet.payload.numel() == expected_bytes
+        assert packet.encoding == encoding
+        assert packet.payload.dtype == (torch.uint8 if encoding == "packed" else torch.int8)
         assert packet.payload_bytes == expected_bytes
         assert packet.metadata_bytes == 4
         assert compressor.decompress(packet).shape == gradient.shape
+
+
+@pytest.mark.parametrize(("bits", "encoding"), [(2, "integer"), (8, "packed")])
+def test_qsgd_preserves_explicit_encoding_overrides(bits, encoding):
+    config = ExperimentConfig(compression="qsgd", quantization_bits=bits, encoding=encoding)
+    gradient = torch.linspace(-1, 1, 33)
+
+    packet = create_compressor(config).compress(gradient)
+
+    assert packet.encoding == encoding
+    assert packet.payload_bytes == gradient.numel()
 
 
 @pytest.mark.parametrize("zero_vector", [False, True])

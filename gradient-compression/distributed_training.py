@@ -35,6 +35,21 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, Subset, TensorDataset
 
 
+def _resolve_encoding(bits: int, encoding: str) -> str:
+    if encoding == "auto":
+        return "integer" if bits == 8 else "packed"
+    return encoding
+
+
+@dataclass(frozen=True)
+class QuantizationStage:
+    """A change to QSGD normalization and group size at a one-based epoch boundary."""
+
+    start_epoch: int
+    normalization: str
+    bucket_size: int | None
+
+
 # Configuration is serialized in full and validated before a process group starts.
 # Batch-size resolution is shared by single-device and distributed runs.
 @dataclass(frozen=True)
@@ -92,7 +107,7 @@ class ExperimentConfig:
     quantization_bits: int = 4
     normalization: str = "l2"
     quantization_bucket_size: int | None = 512
-    encoding: str = "packed"
+    encoding: str = "auto"
     min_compression_elements: int = 0
     compression_seed: int = 1000
 
@@ -108,6 +123,7 @@ class ExperimentConfig:
     output_file: str = "./results/experiments.json"
     step_metrics_format: str = "inline"
     profile_data_loading: bool = False
+    quantization_schedule: tuple[QuantizationStage, ...] = ()
 
     def __post_init__(self) -> None:
         # JSON arrays and notebook lists have the same in-memory representation.
@@ -117,6 +133,11 @@ class ExperimentConfig:
                 object.__setattr__(self, name, tuple(value))
         for name in ("data_dir", "output_file"):
             object.__setattr__(self, name, os.fspath(getattr(self, name)))
+        stages = tuple(
+            stage if isinstance(stage, QuantizationStage) else QuantizationStage(**stage)
+            for stage in self.quantization_schedule
+        )
+        object.__setattr__(self, "quantization_schedule", stages)
 
     def validate(self) -> None:
         """Validate research settings and local backend/device availability."""
@@ -134,7 +155,7 @@ class ExperimentConfig:
             "compression": ("qsgd", "identity"),
             "normalization": ("l2", "max"),
             "quantization_bits": (2, 4, 8),
-            "encoding": ("packed", "integer", "elias"),
+            "encoding": ("auto", "packed", "integer", "elias"),
             "mode": ("benchmark", "diagnostic"),
             "gradient_error": ("none", "local", "aggregated", "both"),
             "step_metrics_format": ("inline", "csv", "parquet"),
@@ -194,6 +215,18 @@ class ExperimentConfig:
             raise ValueError("target_validation_accuracy must be between 0 and 1")
         if self.quantization_levels and self.quantization_levels > 2 ** (self.quantization_bits - 1) - 1:
             raise ValueError("quantization_bits cannot represent all signed quantization levels")
+        if self.quantization_schedule and (self.synchronization, self.compression) != ("compressed_allgather", "qsgd"):
+            raise ValueError("quantization_schedule requires QSGD with compressed_allgather")
+        previous_epoch = 1
+        for stage in self.quantization_schedule:
+            _validate_integer("quantization_schedule start_epoch", stage.start_epoch, 2)
+            if not previous_epoch < stage.start_epoch <= self.epochs:
+                raise ValueError("quantization_schedule must have increasing start epochs within the training budget")
+            if stage.normalization not in choices["normalization"]:
+                raise ValueError("quantization_schedule normalization must be l2 or max")
+            if stage.bucket_size is not None:
+                _validate_integer("quantization_schedule bucket_size", stage.bucket_size, 1)
+            previous_epoch = stage.start_epoch
         if self.mode == "benchmark" and (self.gradient_error != "none" or self.detailed_timing):
             raise ValueError("Use mode='diagnostic' for gradient error or detailed timing")
         if self.profile_data_loading and (
@@ -676,7 +709,7 @@ class QSGDCompressor:
         bits: int = 4,
         normalization: str = "l2",
         bucket_size: int | None = None,
-        encoding: str = "packed",
+        encoding: str = "auto",
         seed: int = 0,
     ) -> None:
         if bits not in (2, 4, 8) or not 1 <= levels <= (1 << (bits - 1)) - 1:
@@ -685,6 +718,7 @@ class QSGDCompressor:
             raise ValueError("QSGD normalization must be l2 or max")
         if bucket_size is not None and bucket_size < 1:
             raise ValueError("Quantization buckets must have positive size")
+        encoding = _resolve_encoding(bits, encoding)
         if encoding not in ("packed", "integer", "elias"):
             raise ValueError("Unknown QSGD encoding")
         self.levels = levels
@@ -957,7 +991,21 @@ class GradientSynchronizer:
         if not self.parameters:
             raise ValueError("Gradient synchronization requires at least one trainable element")
         self.compressor = create_compressor(config, rank)
+        self.quantization_stages = {stage.start_epoch: stage for stage in config.quantization_schedule}
         self.buckets = self._build_buckets()
+
+    def set_epoch(self, epoch: int) -> dict[str, str | int | None] | None:
+        """Apply scheduled changes in place and return the active quantizer settings."""
+        if not self.quantization_stages:
+            return None
+        compressor = self.compressor
+        assert isinstance(compressor, QSGDCompressor)
+        stage = self.quantization_stages.get(epoch)
+        if stage is not None:
+            # Keep the existing rank-local random generators across stage boundaries.
+            compressor.normalization = stage.normalization
+            compressor.bucket_size = stage.bucket_size
+        return {"normalization": compressor.normalization, "bucket_size": compressor.bucket_size}
 
     def _build_buckets(self) -> list[_CommunicationBucket]:
         max_elements = max(1, self.config.communication_bucket_bytes // 4)
@@ -1538,6 +1586,7 @@ def _train(
         model.train()
         sampler.set_epoch(epoch - 1)
         epoch_start = time.perf_counter()
+        quantization = synchronizer.set_epoch(epoch)
         epoch_start_event = _cuda_timestamp() if uses_step_events else None
         epoch_totals = torch.zeros(3, dtype=torch.float64, device=device)
         epoch_communication = CommunicationStats()
@@ -1644,6 +1693,8 @@ def _train(
             "timing": _decode_timing(timing_by_rank[primary_rank][0][4:]),
             "gradient_errors": _serialize_errors(epoch_errors), "communication": epoch_communication.to_dict(),
         }
+        if quantization is not None:
+            epoch_row["quantization"] = quantization
         epoch_metrics.append(epoch_row)
         if recorded and rank == 0:
             for index, (entry, totals) in enumerate(zip(recorded, measured_totals.cpu().tolist()), start=1):
@@ -1833,9 +1884,14 @@ def _execute_worker(config: ExperimentConfig, experiment_id: str, repetition: in
             f"Launch with torchrun --standalone --nproc-per-node={plan.world_size}."
         )
     device = plan.device(local_rank)
+    configuration = asdict(config)
+    configuration["encoding"] = _resolve_encoding(config.quantization_bits, config.encoding)
+    if not config.quantization_schedule:
+        # Keep static result signatures compatible with the notebook's older records.
+        del configuration["quantization_schedule"]
     result = {
         "schema_version": 1, "experiment_id": experiment_id, "repetition": repetition,
-        "status": "failed", "configuration": asdict(config),
+        "status": "failed", "configuration": configuration,
         "hardware": {}, "software_environment": {}, "dataset_metadata": {}, "model_metadata": {},
         "summary": {}, "epoch_metrics": [], "step_metrics": [], "gradient_error_metrics": {},
         "communication_metrics": {}, "convergence_metrics": {},
@@ -2059,6 +2115,7 @@ def _trial_key(configuration: dict, repetition: int) -> tuple[str, int]:
     }
     # Older schema-v1 records were written before data-loading profiling existed.
     settings.setdefault("profile_data_loading", False)
+    settings.setdefault("quantization_schedule", ())
     return json.dumps(_json_value(settings), sort_keys=True), repetition
 
 
@@ -2086,7 +2143,12 @@ def run_experiments(
     workload that does not already have one in the supplied configurations.
     With resume, reuse each matching completed record once from its output file.
     """
-    configurations = list(configurations)
+    # Resolve the codec before pairing diagnostics with benchmarks or resuming trials.
+    configurations = [
+        replace(config, encoding=_resolve_encoding(config.quantization_bits, config.encoding))
+        if config.encoding == "auto" else config
+        for config in configurations
+    ]
     if benchmark_diagnostics:
         for config in tuple(configurations):
             if config.mode != "diagnostic":

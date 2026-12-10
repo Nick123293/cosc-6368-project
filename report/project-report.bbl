@@ -1,0 +1,51 @@
+\begin{thebibliography}{7}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Agarwal et~al.(2021)Agarwal, Wang, Lee, Venkataraman, and Papailiopoulos]{agarwal2021accordion}
+Saurabh Agarwal, Hongyi Wang, Kangwook Lee, Shivaram Venkataraman, and Dimitris Papailiopoulos.
+\newblock Adaptive gradient communication via critical learning regime identification.
+\newblock In \emph{Proceedings of Machine Learning and Systems}, volume~3, 2021.
+\newblock URL \url{https://proceedings.mlsys.org/paper_files/paper/2021/hash/acd593d2db87a799a8d3da5a860c028e-Abstract.html}.
+
+\bibitem[Agarwal et~al.(2022)Agarwal, Wang, Venkataraman, and Papailiopoulos]{agarwal2022utility}
+Saurabh Agarwal, Hongyi Wang, Shivaram Venkataraman, and Dimitris Papailiopoulos.
+\newblock On the utility of gradient compression in distributed training systems.
+\newblock In \emph{Proceedings of Machine Learning and Systems}, volume~4, 2022.
+\newblock URL \url{https://proceedings.mlsys.org/paper_files/paper/2022/hash/773862fcc2e29f650d68960ba5bd1101-Abstract.html}.
+
+\bibitem[Alistarh et~al.(2017)Alistarh, Grubic, Li, Tomioka, and Vojnovic]{alistarh2017qsgd}
+Dan Alistarh, Demjan Grubic, Jerry Li, Ryota Tomioka, and Milan Vojnovic.
+\newblock {QSGD}: Communication-efficient {SGD} via gradient quantization and encoding.
+\newblock In \emph{Advances in Neural Information Processing Systems}, volume~30, 2017.
+\newblock URL \url{https://proceedings.neurips.cc/paper/2017/hash/6c340f25839e6acdc73414517203f5f0-Abstract.html}.
+
+\bibitem[Cohen et~al.(2017)Cohen, Afshar, Tapson, and van Schaik]{cohen2017emnist}
+Gregory Cohen, Saeed Afshar, Jonathan Tapson, and Andr{\'e} van Schaik.
+\newblock {EMNIST}: Extending {MNIST} to handwritten letters.
+\newblock In \emph{International Joint Conference on Neural Networks}, pages 2921--2926, 2017.
+\newblock \doi{10.1109/IJCNN.2017.7966217}.
+\newblock URL \url{https://doi.org/10.1109/IJCNN.2017.7966217}.
+
+\bibitem[Li et~al.(2020)Li, Zhao, Varma, Salpekar, Noordhuis, Li, Paszke, Smith, Vaughan, Damania, and Chintala]{li2020pytorch}
+Shen Li, Yanli Zhao, Rohan Varma, Omkar Salpekar, Pieter Noordhuis, Teng Li, Adam Paszke, Jeff Smith, Brian Vaughan, Pritam Damania, and Soumith Chintala.
+\newblock {PyTorch} distributed: Experiences on accelerating data parallel training.
+\newblock \emph{Proceedings of the VLDB Endowment}, 13\penalty0 (12):\penalty0 3005--3018, 2020.
+\newblock URL \url{https://www.vldb.org/pvldb/vol13/p3005-li.pdf}.
+
+\bibitem[Vogels et~al.(2019)Vogels, Karimireddy, and Jaggi]{vogels2019powersgd}
+Thijs Vogels, Sai~Praneeth Karimireddy, and Martin Jaggi.
+\newblock {PowerSGD}: Practical low-rank gradient compression for distributed optimization.
+\newblock In \emph{Advances in Neural Information Processing Systems}, volume~32, 2019.
+\newblock URL \url{https://proceedings.neurips.cc/paper/2019/hash/d9fbed9da256e344c1fa46bb46c34c5f-Abstract.html}.
+
+\bibitem[Wen et~al.(2017)Wen, Xu, Yan, Wu, Wang, Chen, and Li]{wen2017terngrad}
+Wei Wen, Cong Xu, Feng Yan, Chunpeng Wu, Yandan Wang, Yiran Chen, and Hai Li.
+\newblock {TernGrad}: Ternary gradients to reduce communication in distributed deep learning.
+\newblock In \emph{Advances in Neural Information Processing Systems}, volume~30, 2017.
+\newblock URL \url{https://proceedings.neurips.cc/paper/2017/hash/89fcd07f20b6785b92134bd6c1d0fa42-Abstract.html}.
+
+\end{thebibliography}
