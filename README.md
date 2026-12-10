@@ -1,116 +1,156 @@
 # Gradient compression in synchronous data-parallel training
 
-This project measures when gradient compression reduces communication enough to offset encoding, decoding, and any extra optimization steps. It compares standard FP32 all-reduce, FP32 all-gather, and compressed all-gather on an FP32 EMNIST classifier. The default MLP has 784 inputs, hidden widths of 1024, 512, and 256 with ReLU activations, and 62 outputs for EMNIST ByClass.
+This project trains an FP32 image classifier on EMNIST and measures how gradient compression affects training time, loss, and accuracy. It compares uncompressed gradient exchange with Quantized SGD (QSGD), including whether switching QSGD settings between epochs saves time over using the fastest fixed setting.
 
-## Gradient synchronization and QSGD
+| Entry point | What it does |
+| --- | --- |
+| [`distributed_training.py`](distributed_training.py) | Trains one configuration, optionally for multiple repetitions, on a single device or across workers on one machine. It supports FP32 all-reduce, FP32 all-gather, and QSGD with compressed all-gather. |
+| [`experiments.ipynb`](experiments.ipynb) | Launches paired benchmarks or parameter sweeps and analyzes saved results. It compares runtimes, reports the fastest benchmark method per epoch at matched workloads, and plots training and validation metrics. |
+| [`compare_quantization_schedule.py`](compare_quantization_schedule.py) | Runs the four-epoch comparison of FP32 all-reduce, the selected fixed QSGD setting, and the selected per-epoch schedule. It evaluates each trained model on the official test split. |
 
-Each worker processes a different local mini-batch and computes the gradient of its mean cross-entropy loss. With \(P\) equally sized mini-batches, the global gradient is the mean of the \(P\) local gradients. Every worker starts from the rank-zero model and applies the same update. For plain SGD this is \(w_{t+1} = w_t - \eta\,\bar g_t\). With compression, workers average all reconstructed gradients, including their own reconstruction.
+## Requirements and installation
 
-Following QSGD, for each bucket with scale \(a = \lVert g\rVert_2\) and \(s\) positive magnitude levels, the quantizer calculates \(u_i = s\lvert g_i\rvert/a\). It rounds \(u_i\) to one of its two adjacent integers with probability \(u_i - \lfloor u_i\rfloor\) of rounding up, then retains the original sign. The receiver multiplies each signed index by \(a/s\). A zero scale encodes an all-zero bucket. In exact arithmetic, \(\mathbb{E}[Q_s(g)] = g\). For an L2 bucket of \(d\) elements, Lemma 3.1 bounds \(\mathbb{E}\lVert Q_s(g)-g\rVert_2^2\) by \(\min(d/s^2,\sqrt d/s)\lVert g\rVert_2^2\). [QSGD paper, §3.1 and Lemma 3.1](https://arxiv.org/pdf/1610.02132)
+- **Platform.** Linux and Python 3.10 or newer. Install compatible builds of PyTorch and torchvision for your Python version and hardware. See the [PyTorch installation selector](https://pytorch.org/get-started/locally/).
+- **GPU runs.** Use an NVIDIA GPU with a driver compatible with your CUDA-enabled PyTorch build. Multi-GPU runs require NCCL and use one process per GPU on a single machine. The trainer also supports CPU runs and uses Gloo for multiple CPU processes. The schedule comparison script requires CUDA.
+- **Dependencies.** [`requirements.txt`](requirements.txt) declares PyTorch 2.3 and torchvision 0.18 as minimums. It also includes JupyterLab, NumPy, pandas, and Matplotlib for the notebook and analysis. Parquet step archives require a separate `pyarrow` installation.
+- **Data.** EMNIST downloads to the configured data directory on first use. The directory must be writable for downloads and accessible to all workers. You can also point the run at an existing torchvision cache. The trainer's synthetic dataset works offline. See the [EMNIST dataset](https://www.nist.gov/itl/products-and-services/emnist-dataset).
 
-The default `auto` encoding packs signed indices at 2 and 4 bits and uses one signed byte per index at 8 bits. For width \(b\), \(2s+1\) values must fit into \(2^b\) slots. The default levels are 1, 7, and 127, respectively. Explicit `packed` and `integer` settings allow comparisons at any supported width. Both fixed-width codecs send the FP32 scale bytes and the encoded indices in one all-gather per communication bucket. Smaller quantization buckets trade more scale bytes for lower distortion. The maximum-magnitude variant uses \(a = \max_i\lvert g_i\rvert\) and preserves the stochastic rounding expectation. The L2 sparsity guarantee applies to the L2 variant. [QSGD paper, §4](https://arxiv.org/pdf/1610.02132)
-
-The `elias` codec is a CPU reference for the paper's sparse Elias omega code. It stores the gaps between nonzero entries, their signs, and their magnitudes. A terminal gap makes a byte-aligned stream decodable, and scales travel separately so the stream can span multiple quantization buckets. The tensor collective exchanges lengths before gathering payloads padded to the largest length. This framing and padding adapt the paper's peer messages to PyTorch collectives. The reference codec adds CPU work and, on CUDA, host/device transfers. These costs have their own timing fields. The experiment also uses PyTorch collective implementations, configurable optimizers, and optional learning-rate scheduling. [QSGD paper, Algorithm 1 and Appendix A.2](https://arxiv.org/pdf/1610.02132)
-
-## Implementation
-
-```text
-ExperimentConfig
-  ├── dataset factory → training shard and disjoint validation/test shards
-  ├── model factory → FP32 model replica → forward and backward
-  └── gradient synchronizer
-       local gradients → flatten → communication buckets
-           ├── FP32 all-reduce → divide by worker count
-           ├── FP32 all-gather → average peer buffers
-           └── compressor → gather packets and scales → decompress → average
-       averaged buckets → restore parameter gradients → optimizer
-                         ↘ timings, byte counts, and optional reconstruction errors
-```
-
-`distributed_training.py` contains the configuration, data and model factories, compressor interface, explicit synchronization loop, instrumentation, and result writer. Each process owns its model, optimizer, and data loader. The launcher starts a fresh worker through Python or single-node `torchrun`. The notebook configures experiments, starts runs sequentially, and reads their result files for analysis. [PyTorch distributed documentation](https://docs.pytorch.org/docs/stable/distributed.html)
-
-## Setup and execution
-
-Use Python 3.10 or later on Linux. Select matching PyTorch and torchvision builds for your hardware before installing the remaining requirements. Multi-GPU runs require a CUDA build with NCCL. CPU correctness runs use Gloo.
+Run the commands below from the repository root, where `distributed_training.py` and `requirements.txt` are located.
 
 ```bash
-cd cosc-6368-project/gradient-compression
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m pytest -q
 ```
 
-The first EMNIST run downloads into `data_dir`. You can point `data_dir` at an existing torchvision cache. Only rank zero downloads. For a slow first download, prepare the cache with one worker or set a longer `timeout_seconds` for a multi-worker run. The optional `dataset="synthetic"` uses a small deterministic classification problem and makes offline functional checks possible. [Official EMNIST dataset](https://www.nist.gov/itl/products-and-services/emnist-dataset), [Torchvision EMNIST loader](https://docs.pytorch.org/vision/stable/generated/torchvision.datasets.EMNIST.html)
-
-A short single-GPU baseline run uses plain Python.
+Install your selected PyTorch and torchvision builds in the active environment, then install the remaining dependencies.
 
 ```bash
-python distributed_training.py --set device=cuda --set num_gpus=1 \
-  --set epochs=1 --set train_size_limit=512 --set validation_size_limit=128 \
-  --set evaluate_test=false
+python -m pip install -r requirements.txt
+python -c 'import torch, torchvision; print(torch.__version__, torchvision.__version__); print("Visible CUDA GPUs:", torch.cuda.device_count())'
 ```
 
-A two-GPU run uses `torchrun` with one local rank per GPU. Run the same command twice more with `synchronization=fp32_allreduce` and `synchronization=fp32_allgather` for the paired controls.
+## Run the trainer
+
+Start with an offline CPU run. This trains a small model for two updates and saves the loss, accuracy, and timing record.
+
+```bash
+python distributed_training.py \
+  --set device=cpu --set num_gpus=0 --set dataset=synthetic \
+  --set epochs=1 --set max_steps=2 --set local_batch_size=16 \
+  --set 'hidden_dims=[16]' --set output_file=results/smoke.json
+```
+
+For one GPU, use `python distributed_training.py` with `--set device=cuda --set num_gpus=1`. For multiple GPUs, use `torchrun` and set `--nproc-per-node` to the GPU count. This example runs a short 2-bit QSGD benchmark on two visible GPUs.
 
 ```bash
 torchrun --standalone --nproc-per-node=2 distributed_training.py \
-  --set device=cuda --set num_gpus=2 --set epochs=3 \
-  --set synchronization=compressed_allgather --set quantization_bits=4 \
-  --set quantization_bucket_size=512 --set output_file=results/paired.json
+  --set device=cuda --set num_gpus=2 --set epochs=1 --set max_steps=20 \
+  --set train_size_limit=8192 --set validation_size_limit=1024 \
+  --set synchronization=compressed_allgather --set evaluate_test=false \
+  --set quantization_bits=2 --set normalization=max --set quantization_bucket_size=512 \
+  --set output_file=results/paired.json
 ```
 
-Use `--config path/to/config.json` to pass a JSON object and repeat `--set NAME=VALUE` to override individual fields. Use JSON for lists and booleans. For CPU/Gloo with two local ranks, keep the `torchrun` command and set `device=cpu`, `num_gpus=0`, and `cpu_processes=2`. GPU IDs are indices in the process's visible CUDA device list.
+To get a matched FP32 baseline, rerun with `synchronization=fp32_allreduce` and the same training settings. `fp32_allgather` is also available as an uncompressed control. Select physical GPUs with `CUDA_VISIBLE_DEVICES` before launching. The optional `gpu_ids` setting indexes the resulting visible-device list. For a two-process CPU run, use the same `torchrun` launcher with `device=cpu`, `num_gpus=0`, and `cpu_processes=2`.
 
-Start `jupyter lab experiments.ipynb` from this directory. The notebook loads prior results by default. Its controls enable a small paired suite, optional diagnostics, and an expanded sweep. You can also use the public API from a notebook or script.
+### Change training settings
 
-```python
-from dataclasses import replace
-from distributed_training import ExperimentConfig, run_experiments
+Use `--config path/to/config.json` for a JSON object containing `ExperimentConfig` fields. Repeat `--set NAME=VALUE` to override the JSON file or the defaults. Use JSON for arrays, booleans, and `null`, and quote arguments containing shell-sensitive characters such as `'hidden_dims=[1024,512,256]'`.
 
-baseline = ExperimentConfig(
-    device="cuda", num_gpus=2, local_batch_size=128,
-    epochs=3, seed=42, output_file="results/paired.json",
-)
-gather = replace(baseline, synchronization="fp32_allgather")
-qsgd = replace(baseline, synchronization="compressed_allgather",
-               normalization="max", quantization_bits=4)
-results = run_experiments([baseline, gather, qsgd], order_seed=42)
-```
-
-## Experiment controls
-
-| Settings | What they control |
+| To change | Settings |
 | --- | --- |
-| `device`, `num_gpus`, `gpu_ids`, `cpu_processes`, `backend`, `timeout_seconds` | Single-node worker placement and process group. `device="auto"` chooses CUDA where available for the requested devices and can fall back to one CPU worker with the default GPU request. |
-| `hidden_dims`, `activation`, `input_dims`, `num_classes` | Model shape. The dataset supplies its input shape and class count by default. An empty list of hidden widths gives a linear classifier. |
-| `emnist_split`, `validation_fraction`, `split_seed`, dataset size limits | Dataset partition. All six torchvision splits are supported. The training split supplies validation. The official test split supplies the optional final evaluation. |
-| `local_batch_size`, `global_batch_size`, `batch_scaling` | Local batch per rank and global batch across all ranks. A supplied global size determines the local size and must be divisible by the worker count. Use `fixed_global` to label strong-scaling runs and `fixed_local` when each worker's batch stays fixed. |
-| `epochs`, `max_steps`, optimizer and scheduler settings | Training budget and optimizer. Set validation targets to measure first success at an evaluation boundary. All configured targets must be met. `stop_on_target=False` continues collecting a fixed-budget trajectory. Early stopping monitors validation loss. |
-| `communication_bucket_bytes`, `quantization_bucket_size`, `min_compression_elements` | Maximum FP32 gradient span per communication bucket, number of elements that share a scale, and minimum original parameter size eligible for compression. Use `null` for one scale per communication bucket. |
-| `compression`, `normalization`, `quantization_bits`, `quantization_levels`, `encoding` | Compressor and wire format. `identity` exercises the compressed all-gather interface with exact FP32 payloads. |
-| `seed`, `compression_seed`, `repetitions`, `warmup_steps` | Model/data randomness, independent rank-local stochastic rounding, repeated measurements, and optional warm-up using a separate model and optimizer. |
-| `mode`, `detailed_timing`, `step_metrics`, `gradient_error`, `gradient_error_frequency`, `per_layer_error` | Measurement cost and granularity. Detailed timing and gradient diagnostics require `mode="diagnostic"`. |
-| `profile_data_loading` | Measures loader-thread CPU time, Python GC pauses, and fresh CUDA pinned-memory allocation time during batch fetching. Requires detailed diagnostic timing and `num_workers=0`. |
-| `output_file`, `step_metrics_format`, `save_checkpoint` | Result destination, inline or external per-step rows, and optional final model weights. |
+| Hardware and workers | `device` (`auto`, `cuda`, or `cpu`), `num_gpus`, `gpu_ids`, `cpu_processes`, `cpu_threads`, and `num_workers`. `timeout_seconds` sets the process-group timeout and can be increased for a slow first dataset download. |
+| Data and evaluation | `dataset` (`emnist` or `synthetic`), `data_dir` (trainer default `./data`), `emnist_split` (default `byclass`), `validation_fraction`, `split_seed`, and the train, validation, and test size limits. `evaluate_test=false` skips held-out testing while retaining epoch validation. |
+| Model and optimizer | `hidden_dims` (default `[1024,512,256]`), `activation`, `learning_rate` (default `0.01`), `optimizer` (`sgd` or `adamw`), `momentum`, `weight_decay`, and `scheduler`. The dataset supplies the default input shape and class count. |
+| Batch size and budget | `local_batch_size` is the batch per worker. A supplied `global_batch_size` sets the total and must divide evenly across workers. `epochs` and `max_steps` cap training. A configured validation target can stop training at an epoch boundary. Use `stop_on_target=false` to keep training through the budget. |
+| Gradient exchange | `synchronization` selects `fp32_allreduce` (default), `fp32_allgather`, or `compressed_allgather`. The compressed path uses `compression=qsgd` by default and also supports an `identity` control with FP32 payloads. |
+| QSGD | `quantization_bits` accepts 2, 4, or 8. `quantization_levels` optionally sets the number of positive magnitude levels. `normalization` selects the L2 norm (`l2`) or maximum magnitude (`max`). `quantization_bucket_size` is the number of gradient values sharing one scale (`null` uses one scale per communication bucket). `encoding=auto` packs 2- and 4-bit indices and uses one signed byte per index at 8 bits. Explicit `packed`, `integer`, and `elias` options support codec comparisons. |
+| Communication buckets | `communication_bucket_bytes` caps the original FP32 data in one communication bucket (default 4 MiB). This controls how much data the trainer exchanges in one bucket, while `quantization_bucket_size` controls the smaller scale groups inside it. |
+| Repetitions and output | `seed` controls model and training order, and `compression_seed` controls stochastic rounding. Set `repetitions`, `warmup_steps`, and `output_file` to control the measurement and archive. The trainer writes to `./results/experiments.json` by default. |
+| Instrumentation | Use `mode=benchmark` for lightweight runtime measurement. Use `mode=diagnostic` to enable `detailed_timing` and `gradient_error`. `step_metrics`, `step_metrics_format`, and `save_checkpoint` control optional per-step output and final weights. |
 
-The loader transposes the stored EMNIST images to upright orientation and maps pixel values to \([-1,1]\). It validates image dimensions and the selected split's label range. The Letters split maps raw labels 1–26 to class indices 0–25. Training shards use a shared permuted index order each epoch. They drop the incomplete global batch, and the results distinguish these dropped samples from samples left unprocessed by a step budget. Validation and test use strided shards with no padding. Reported training loss and accuracy come from the mini-batches used during optimization. Evaluation aggregates summed loss and correct predictions by sample count. [Torchvision label mappings](https://github.com/pytorch/vision/blob/main/torchvision/datasets/mnist.py), [EMNIST image orientation](https://www.tensorflow.org/datasets/catalog/emnist)
+### Set a custom per-epoch schedule
 
-## Measurement and comparison
+Set the initial scale rule and group size at the top level, then add entries to `quantization_schedule`. Each entry takes effect at the start of its one-based `start_epoch`. The epochs must be in increasing order, starting at 2 or later and within the configured training budget. For example, save this as `schedule.json` and pass it with `--config schedule.json`.
 
-- **Timing.** Benchmark mode measures completed training wall time with lightweight epoch instrumentation. When launching diagnostics, the notebook uses `run_experiments(..., benchmark_diagnostics=True)` to also launch fresh benchmark trials for the same workloads with error checks, detailed timing, and step recording disabled. Speedup uses these separate benchmark records. `training_runtime` is the sum of the slowest rank's training time in each epoch. It includes loading and optimizer work. Worker wall time includes setup, warm-up, training, validation, and the final test. On CUDA, detailed diagnostic intervals use CUDA events on the training stream. Host loading and the CPU Elias reference use host timers. Detailed epoch phase totals use the training wall-time rank selected for that epoch. Rank totals and the mean rank training time are available. For benchmark-mode CUDA runs, unmeasured internal timings are `null` or absent from the timing dictionary.
-- **Host loading.** Each training worker runs Python cyclic GC before and after the trial, outside the measured intervals. Automatic cyclic GC is paused during the trial, including while spawned loader workers fetch batches. With `profile_data_loading=True`, the additional timers measure overlapping activity during batch fetching. Compare them with loader wall time separately. CUDA allocator timing covers fresh pinned allocations reported by the installed PyTorch build. When step metrics are enabled, each step also stores loader measurements for every rank.
-- **Communication.** A logical synchronization round occurs once per optimizer step. Each bucket can cause one or more gradient collective calls. Original and encoded sizes describe rank-zero gradient representations, including transmitted scales, length metadata, the unused slots in the packed bytes, and its variable-length padding. `logical_bytes` totals the all-reduce input or the all-gather output per rank. Estimated aggregate ring traffic is \(2(P-1)B\) for an all-reduce of \(B\) bytes and \(P(P-1)B\) for an all-gather with \(B\) equal-sized bytes from each rank after padding. Counts cover gradient collectives, with separate diagnostic call counts. Physical interconnect traffic is unavailable. `interconnect` can record a known link type, and visible GPU properties and available `nvidia-smi` topology are recorded.
-- **Gradient error.** Local error compares the actual decoded packet to its own rank's original gradient. Aggregate error compares the update with a separate FP32 reference reduction of the same local gradients. The reference is used for diagnostics only. MSE and MAE weight each observed element, RMSE is the square root of the pooled MSE, and maximum absolute error takes the maximum over observations. Aggregate error counts one observation per gradient coordinate; optional per-layer reporting uses named parameter tensors.
-- **Pairing.** Use the same model, initialization, sampler, local and global batch sizes, optimizer, training budget, validation schedule, and instrumentation in each comparison. The notebook compares training time to both FP32 baselines, uses matched epochs or steps for optimization deltas, and shows benchmark and diagnostic timing separately. Report trial-level means and standard deviations over repeated runs. Only epoch-end validation can mark a target achieved. An unmet target has no time to target. Use validation results for tuning and reserve official test evaluation for the final configurations.
+```json
+{
+  "epochs": 4,
+  "synchronization": "compressed_allgather",
+  "quantization_bits": 2,
+  "normalization": "max",
+  "quantization_bucket_size": 1024,
+  "quantization_schedule": [
+    {"start_epoch": 3, "normalization": "max", "bucket_size": 512}
+  ]
+}
+```
 
-## Results and extensions
+The schedule uses groups of 1,024 for epochs 1–2 and 512 for epochs 3–4. This is one continuous training run. Each stage can change the scale rule and group size. Bit width and encoding apply to the entire run.
 
-Results append to a versioned JSON document with an `experiments` list. Each record contains its ID, status, complete configuration, environment, hardware, model and dataset metadata, summary, epoch and optional step rows, gradient error, communication, and convergence statistics. Optional external steps use relative CSV or Parquet references. CSV uses JSON cells so nested per-step fields round-trip. Install `pyarrow` for Parquet. `load_results` and `load_step_metrics` reopen stored runs. Final model state dictionaries and external steps live beside the output file in its artifact directory. Rank zero writes, and the writer locks and atomically replaces the JSON file while preserving completed records. Missing measurements use JSON `null` or absent optional timing keys.
+## Run or analyze a sweep in the notebook
 
-- **Compression.** Implement the `GradientCompressor` protocol, return a compatible `CompressedGradient`, and register the name in `create_compressor` and the config validator. Test the codec independently and compare the distributed update against a reference reconstructed from its actual packets.
-- **Models.** Add a branch in `create_model` and validate the configuration there and in `ExperimentConfig`. The trainer expects batched inputs and logits. New architectures with mutable buffers or unused parameters need explicit distributed handling.
-- **Datasets.** Add a dataset branch returning `DatasetBundle` and its input shape, classes, and distinct evaluation splits. Extend validation and rank-zero download handling if it needs a shared cache.
-- **Metrics.** Use additive sufficient statistics in the scope where the observations occur, serialize at the epoch or experiment boundary, and add notebook analysis for the new fields. Keep diagnostics out of benchmark measurements.
+Start JupyterLab in the same environment from the repository root. This command exposes GPUs 0 and 1 to the notebook.
 
-The implementation uses dense FP32 gradients with a static parameter layout, synchronous collectives, and one node. FP32 all-reduce uses \(O(B)\) buffer space per rank for a bucket, while all-gather holds \(O(PB)\) received data per rank. Compressed all-gather still scales with the worker count. Each peer's packet is decoded on every rank. Fixed-width packing uses vectorized PyTorch operations and Elias coding runs on the CPU. Future work can explore reusable communication buffers, fused packing, overlapping communication and compute, and a DDP communication hook. Use repeated runs on the target hardware to draw performance conclusions.
+```bash
+CUDA_VISIBLE_DEVICES=0,1 jupyter lab experiments.ipynb
+```
+
+Select the kernel from your project environment. The imports cell defaults to the lab computer's GPU IDs `4,5,6,7` if `CUDA_VISIBLE_DEVICES` is unset. Choose the available devices before importing PyTorch. Restart the kernel if you change device visibility.
+
+In **Experiment configuration**, set `DATA_DIR` and `OUTPUT_FILE` for your machine, then pick a `RUN` mode. The notebook defaults to `~/data/cosc-6368-project-datasets` for data and `~/data/cosc-6368-project-results/4-gpu-sweep-2.json` for results.
+
+| `RUN` | Behavior |
+| --- | --- |
+| `None` | Reads `OUTPUT_FILE` and runs the analysis without training. Use `ANALYZE_IDS` to select saved experiment IDs and `SUMMARY_CSV` to export the results table. |
+| `"single"` | Runs the base configuration with `SINGLE_OVERRIDES`. |
+| `"initial"` | Runs a small benchmark suite with capped data and up to two epochs and 12 updates. |
+| `"diagnostic"` | Uses the capped suite to collect reconstruction errors and phase timings, with separate benchmark trials for runtime. |
+| `"expanded"` | Sweeps all combinations of `QUANTIZATION_BITS`, `QUANTIZATION_BUCKET_SIZES`, and `NORMALIZATION_METHODS` for each seed. The notebook currently plans 18 QSGD configurations and one FP32 all-reduce baseline per seed and repetition. |
+| `"scaling"` | Compares fixed-local and fixed-global batch sizes across `SCALING_GPU_COUNTS`. Set `SCALING_GLOBAL_BATCH_SIZE` to a multiple of each selected count. |
+
+Set `NUM_GPUS`, `LOCAL_BATCH_SIZE` or `GLOBAL_BATCH_SIZE`, `EPOCHS`, `LEARNING_RATE`, `HIDDEN_DIMS`, `SEEDS`, and `REPETITIONS` near the top of the configuration cell. Use `EXTRA_CONFIG` for trainer fields such as `communication_bucket_bytes`, `evaluate_test`, or `stop_on_target`. The expanded sweep defaults to four epochs, a learning rate of 0.05, 128 images per GPU, and 32 MiB communication buckets. The default validation accuracy target is 0.95. Set it to `None` or set `stop_on_target=False` in `EXTRA_CONFIG` for fixed-budget timings. The launch cell's `BASELINES` tuple determines which uncompressed controls to run.
+
+With `EXPANDED_DIAGNOSTICS=False`, the expanded run collects benchmark timings and epoch loss and accuracy. Set it to `True` to also collect diagnostic measurements. Diagnostics run a separate training pass with extra measurements. The fastest-method table uses benchmark records and matches the epoch, step count, samples, and workload.
+
+## Compare the fixed and per-epoch settings
+
+[`compare_quantization_schedule.py`](compare_quantization_schedule.py) launches its own trials using the settings selected from the notebook's four-epoch sweep. It trains three methods with the same SGD learning rate of 0.05, MLP widths of 8,192, 8,192, 1,024, and 512, and 128 images per GPU.
+
+| Method | Gradient exchange |
+| --- | --- |
+| FP32 all-reduce | Full-precision gradient averaging for all four epochs. |
+| Best fixed QSGD | Packed 2-bit maximum scaling with groups of 512 for all four epochs. |
+| Per-epoch QSGD | Packed 2-bit maximum scaling with groups of 1,024 in epochs 1–2 and 512 in epochs 3–4. |
+
+Run the comparison with three trials per method, as in the report. The script's default is five.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 python compare_quantization_schedule.py \
+  --num-gpus 4 --repetitions 3 \
+  --data-dir ~/data/cosc-6368-project-datasets \
+  --output results/schedule-comparison.json
+```
+
+The script launches the GPU workers itself. Set `--num-gpus`, `--repetitions`, `--data-dir`, and `--output` to change the GPU count, trial count, and paths. The default output is `~/data/cosc-6368-project-results/epoch-quantization-comparison.json`. To compare a different model, learning rate, fixed quantizer, or schedule, edit the `baseline`, `fixed`, and `scheduled` configurations in `main()`. These settings are defined in the script using the selected sweep results.
+
+The script prints each trial's training time, validation accuracy, test cross-entropy, test accuracy, test sample count, and test time. It prints training time and the scheduled setting for each epoch, followed by means and medians for total training, each epoch, and testing.
+
+## Results and resuming a suite
+
+The trainer appends each trial to the `experiments` list in the output JSON. A record contains its ID, completion status, settings, hardware and software metadata, `summary`, and `epoch_metrics`. Benchmarks include training and validation loss and accuracy. With `evaluate_test=true`, the summary also includes held-out test metrics. Optional checkpoints and CSV or Parquet step archives live in the output file's sibling `<file-stem>-artifacts` directory. Use `load_results()` and `load_step_metrics()` to read them in Python.
+
+Notebook launches automatically reuse matching completed trials in `OUTPUT_FILE`. The schedule comparison does the same when given `--resume`. For scripts using the Python API, use `run_experiments(configurations, resume=True)`. Reuse continues a suite at trial boundaries. Matching uses the stored settings and repetition index, so increasing `repetitions` can reuse earlier trials and changing the visible GPUs can still match an existing trial. Use a new archive for fresh timings or different hardware. The direct trainer CLI appends fresh trials when rerun.
+
+## How to interpret the benchmarks
+
+- **Training time.** `training_runtime` sums the slowest worker's training time for each epoch. It includes batch loading, forward and backward passes, gradient exchange, and optimizer work. Setup, warm-up, validation, and test are timed separately.
+- **Matching runs.** Hold the model, seed, batch size, optimizer, and budget fixed when comparing gradient exchange. Check step counts when an accuracy target can stop a run early. Compare validation during tuning and use held-out testing for the final configurations.
+- **Diagnostics.** Local reconstruction error compares a decoded gradient with its original. Aggregate error uses an additional FP32 reference reduction of the same gradients. Phase timing and reference reductions add work, so use benchmark records for runtime comparisons. `profile_data_loading=true` requires detailed diagnostic timing and `num_workers=0`.
+- **Communication.** The archive records collective counts, payload sizes, and estimates of ring traffic. The trainer estimates traffic from message sizes, including encoding metadata and padding.
+
+## How gradient compression works
+
+Each worker computes gradients from its own part of a batch. FP32 all-reduce sums those gradients across workers. In the QSGD path, each worker divides its gradient into groups, computes a scale for each group, and stochastically rounds each value to a signed index. The reconstructed value equals the original in expectation. Workers all-gather the packets and scales, reconstruct each contribution, and average them before updating the model. Smaller groups can reduce rounding error and require more scale bytes. See the [QSGD paper](https://arxiv.org/pdf/1610.02132).
+
+The fixed-width codecs send the scale bytes and indices in one all-gather per communication bucket. The optional Elias codec is a CPU reference that encodes gaps between nonzero indices, their signs, and their magnitudes. It exchanges lengths and may pad messages to the largest payload, with extra CPU and device-transfer costs on CUDA.
