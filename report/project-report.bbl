@@ -1,15 +1,9 @@
-\begin{thebibliography}{7}
+\begin{thebibliography}{5}
 \providecommand{\natexlab}[1]{#1}
 \providecommand{\url}[1]{\texttt{#1}}
 \expandafter\ifx\csname urlstyle\endcsname\relax
   \providecommand{\doi}[1]{doi: #1}\else
   \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
-
-\bibitem[Agarwal et~al.(2021)Agarwal, Wang, Lee, Venkataraman, and Papailiopoulos]{agarwal2021accordion}
-Saurabh Agarwal, Hongyi Wang, Kangwook Lee, Shivaram Venkataraman, and Dimitris Papailiopoulos.
-\newblock Adaptive gradient communication via critical learning regime identification.
-\newblock In \emph{Proceedings of Machine Learning and Systems}, volume~3, 2021.
-\newblock URL \url{https://proceedings.mlsys.org/paper_files/paper/2021/hash/acd593d2db87a799a8d3da5a860c028e-Abstract.html}.
 
 \bibitem[Agarwal et~al.(2022)Agarwal, Wang, Venkataraman, and Papailiopoulos]{agarwal2022utility}
 Saurabh Agarwal, Hongyi Wang, Shivaram Venkataraman, and Dimitris Papailiopoulos.
@@ -29,12 +23,6 @@ Gregory Cohen, Saeed Afshar, Jonathan Tapson, and Andr{\'e} van Schaik.
 \newblock In \emph{International Joint Conference on Neural Networks}, pages 2921--2926, 2017.
 \newblock \doi{10.1109/IJCNN.2017.7966217}.
 \newblock URL \url{https://doi.org/10.1109/IJCNN.2017.7966217}.
-
-\bibitem[Li et~al.(2020)Li, Zhao, Varma, Salpekar, Noordhuis, Li, Paszke, Smith, Vaughan, Damania, and Chintala]{li2020pytorch}
-Shen Li, Yanli Zhao, Rohan Varma, Omkar Salpekar, Pieter Noordhuis, Teng Li, Adam Paszke, Jeff Smith, Brian Vaughan, Pritam Damania, and Soumith Chintala.
-\newblock {PyTorch} distributed: Experiences on accelerating data parallel training.
-\newblock \emph{Proceedings of the VLDB Endowment}, 13\penalty0 (12):\penalty0 3005--3018, 2020.
-\newblock URL \url{https://www.vldb.org/pvldb/vol13/p3005-li.pdf}.
 
 \bibitem[Vogels et~al.(2019)Vogels, Karimireddy, and Jaggi]{vogels2019powersgd}
 Thijs Vogels, Sai~Praneeth Karimireddy, and Martin Jaggi.

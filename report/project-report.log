@@ -1,4 +1,4 @@
-This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026) (preloaded format=pdflatex 2026.10.19)  9 DEC 2026 17:29
+This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026) (preloaded format=pdflatex 2026.10.19)  9 DEC 2026 21:16
 entering extended mode
  restricted \write18 enabled.
  file:line:error style messages enabled.
@@ -437,52 +437,34 @@ Package hyperref Info: Link coloring OFF on input line 23.
 {/home/nicholas/.local/bin/texlive/texmf-var/fonts/map/pdftex/updmap/pdftex.map}{/home/nicholas/.local/bin/texlive/texmf-dist/fonts/enc/dvips/base/8r.enc}] (/home/nicholas/.local/bin/texlive/texmf-dist/tex/latex/microtype/mt-cmr.cfg
 File: mt-cmr.cfg 2013/05/19 v2.2 microtype config. file: Computer Modern Roman (RS)
 )
-LaTeX Font Info:    Trying to load font information for U+msa on input line 56.
+LaTeX Font Info:    Trying to load font information for U+msa on input line 51.
  (/home/nicholas/.local/bin/texlive/texmf-dist/tex/latex/amsfonts/umsa.fd
 File: umsa.fd 2013/01/14 v3.01 AMS symbols A
 ) (/home/nicholas/.local/bin/texlive/texmf-dist/tex/latex/microtype/mt-msa.cfg
 File: mt-msa.cfg 2006/02/04 v1.1 microtype config. file: AMS symbols (a) (RS)
 )
-LaTeX Font Info:    Trying to load font information for U+msb on input line 56.
+LaTeX Font Info:    Trying to load font information for U+msb on input line 51.
  (/home/nicholas/.local/bin/texlive/texmf-dist/tex/latex/amsfonts/umsb.fd
 File: umsb.fd 2013/01/14 v3.01 AMS symbols B
 ) (/home/nicholas/.local/bin/texlive/texmf-dist/tex/latex/microtype/mt-msb.cfg
 File: mt-msb.cfg 2005/06/01 v1.0 microtype config. file: AMS symbols (b) (RS)
-) [2]
-Underfull \vbox (badness 3701) has occurred while \output is active []
+) [2] [3]
+Underfull \vbox (badness 2165) has occurred while \output is active []
 
- [3] [4]
-<scheduled-training.pdf, id=112, 397.485pt x 160.43939pt>
-File: scheduled-training.pdf Graphic file (type pdf)
-<use scheduled-training.pdf>
-Package pdftex.def Info: scheduled-training.pdf  used on input line 153.
+ [4]
+<repeated-timings.pdf, id=105, 397.485pt x 160.43939pt>
+File: repeated-timings.pdf Graphic file (type pdf)
+<use repeated-timings.pdf>
+Package pdftex.def Info: repeated-timings.pdf  used on input line 163.
 (pdftex.def)             Requested size: 397.48499pt x 160.44388pt.
- [5] (./project-report.bbl
+ [5 <./repeated-timings.pdf>] [6] (./project-report.bbl
 Package microtype Info: Loading generic protrusion settings for font family
 (microtype)             `cmtt' (encoding: T1).
 (microtype)             For optimal results, create family-specific settings.
 (microtype)             See the microtype manual for details.
+) [7
 
-Underfull \hbox (badness 3861) in paragraph at lines 9--13
-[]\T1/ptm/m/n/10 (+20) Saurabh Agar-wal, Hongyi Wang, Kang-wook Lee, Shiv-aram Venkatara-man, and Dim-
- []
-
-
-Underfull \hbox (badness 3735) in paragraph at lines 9--13
-\T1/ptm/m/n/10 (+20) itris Pa-pail-iopou-los.  Adap-tive gra-di-ent com-mu-ni-ca-tion via crit-i-cal learn-ing regime
- []
-
-
-Underfull \hbox (badness 10000) in paragraph at lines 9--13
-\T1/ptm/m/n/10 (+20) iden-ti-fi-ca-tion.  In \T1/ptm/m/it/10 (+20) Pro-ceed-ings of Ma-chine Learn-ing and Sys-tems\T1/ptm/m/n/10 (+20) , vol-ume 3,
- []
-
-
-Underfull \hbox (badness 10000) in paragraph at lines 9--13
-\T1/ptm/m/n/10 (+20) 2021.  URL []$\T1/cmtt/m/n/10 https : / / proceedings . mlsys . org / paper _ files / paper / 2021 / hash /
- []
-
-[6{/home/nicholas/.local/bin/texlive/texmf-dist/fonts/enc/dvips/cm-super/cm-super-t1.enc} <./scheduled-training.pdf>]) [7] [8
+{/home/nicholas/.local/bin/texlive/texmf-dist/fonts/enc/dvips/cm-super/cm-super-t1.enc}] [8
 
 ] (./project-report.aux)
  ***********
@@ -490,21 +472,21 @@ LaTeX2e <2026-06-01>
 L3 programming layer <2026-09-09>
  ***********
 Package rerunfilecheck Info: File `project-report.out' has not changed.
-(rerunfilecheck)             Checksum: 561CBACBDE91B607529DEE78AEA540B9;2799.
+(rerunfilecheck)             Checksum: 261BA168E39D789146258112DE4F2C89;2824.
  ) 
 Here is how much of TeX's memory you used:
- 12831 strings out of 467050
- 202265 string characters out of 5401022
- 665625 words of memory out of 5000000
- 41822 multiletter control sequences out of 15000+600000
- 667447 words of font info for 198 fonts, out of 8000000 for 9000
+ 12830 strings out of 467050
+ 202137 string characters out of 5401022
+ 667883 words of memory out of 5000000
+ 41818 multiletter control sequences out of 15000+600000
+ 667672 words of font info for 200 fonts, out of 8000000 for 9000
  1141 hyphenation exceptions out of 8191
- 74i,7n,79p,1073b,574s stack positions out of 10000i,1000n,20000p,200000b,200000s
+ 74i,7n,79p,1208b,456s stack positions out of 10000i,1000n,20000p,200000b,200000s
 </home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmex10.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi10.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi5.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi7.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmr10.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmr7.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy10.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy7.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/public/cm-super/sftt1000.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/urw/times/utmb8a.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/urw/times/utmr8a.pfb></home/nicholas/.local/bin/texlive/texmf-dist/fonts/type1/urw/times/utmri8a.pfb>
-Output written on project-report.pdf (8 pages, 202675 bytes).
+Output written on project-report.pdf (8 pages, 199298 bytes).
 PDF statistics:
- 232 PDF objects out of 1000 (max. 8388607)
- 185 compressed objects within 2 object streams
+ 221 PDF objects out of 1000 (max. 8388607)
+ 175 compressed objects within 2 object streams
  34 named destinations out of 1000 (max. 500000)
  40046 words of extra memory for PDF output out of 42996 (max. 10000000)
 

@@ -1,13 +1,13 @@
 # Fdb version 4
-["bibtex project-report"] 1796858965.3482 "project-report.aux" "project-report.bbl" "project-report" 1796858966.78951 0
+["bibtex project-report"] 1796872595.81276 "project-report.aux" "project-report.bbl" "project-report" 1796872597.17864 0
   "./references.bib" 1796848287.21443 3224 199b9266407b8167b5931d110b379da1 ""
   "/home/nicholas/.local/bin/texlive/texmf-dist/bibtex/bst/natbib/plainnat.bst" 1233624470 26816 ffe5423d2019860bad9f54bc402fac15 ""
-  "project-report.aux" 1796858966.32566 5281 456fb7ead25f9a6fbdcb7228021d92a9 "pdflatex"
+  "project-report.aux" 1796872596.7432 6054 e45d764ca3106a3b97981c535c73191b "pdflatex"
   (generated)
   "project-report.bbl"
   "project-report.blg"
   (rewritten before read)
-["pdflatex"] 1796858965.53597 "/home/nicholas/cosc-6368-AI/cosc-6368-project/report/project-report.tex" "project-report.pdf" "project-report" 1796858966.78989 0
+["pdflatex"] 1796872595.98032 "/home/nicholas/cosc-6368-AI/cosc-6368-project/report/project-report.tex" "project-report.pdf" "project-report" 1796872597.17886 0
   "/home/nicholas/.local/bin/texlive/texmf-dist/fonts/enc/dvips/base/8r.enc" 1165713224 4850 80dc9bab7f31fb78a000ccfed0e27cab ""
   "/home/nicholas/.local/bin/texlive/texmf-dist/fonts/enc/dvips/cm-super/cm-super-t1.enc" 1136849721 2971 def0b6c1f0b107b3b936def894055589 ""
   "/home/nicholas/.local/bin/texlive/texmf-dist/fonts/map/fontname/texfonts.map" 1577235249 3524 cb3e574dea2d1052e39280babc910dc8 ""
@@ -110,13 +110,13 @@
   "/home/nicholas/.local/bin/texlive/texmf-var/fonts/map/pdftex/updmap/pdftex.map" 1792437362 5639501 341fdeb43f79c63a927c88bf66d04b7b ""
   "/home/nicholas/.local/bin/texlive/texmf-var/web2c/pdftex/pdflatex.fmt" 1792437383 3668670 8e68e14d59ad92cf09c9384c72ffe134 ""
   "/home/nicholas/.local/bin/texlive/texmf.cnf" 1792437356.77262 496 01ab80fa0036a81d2df86fb0ac70c709 ""
-  "/home/nicholas/cosc-6368-AI/cosc-6368-project/report/project-report.tex" 1796858963.80574 53689 684e0de13d19c6cff57cb6dad7ae8cb5 ""
+  "/home/nicholas/cosc-6368-AI/cosc-6368-project/report/project-report.tex" 1796872591.97133 107358 28ad85382e3615baaa51933e1a34924d ""
   "neurips_2026.sty" 1782269304 13704 f447d3302c8719cb27619a074c876b44 ""
-  "project-report.aux" 1796858966.32566 5281 456fb7ead25f9a6fbdcb7228021d92a9 "pdflatex"
-  "project-report.bbl" 1796858965.52569 3544 a6f9a712161290f021dbe3e1f2ffbf4a "bibtex project-report"
-  "project-report.out" 1796858966.32566 2799 561cbacbde91b607529dee78aea540b9 "pdflatex"
-  "project-report.tex" 1796858963.80574 53689 684e0de13d19c6cff57cb6dad7ae8cb5 ""
-  "scheduled-training.pdf" 1796858382.89033 11504 d0da6e16e5b92d2aa57a65c20ffdb94d ""
+  "project-report.aux" 1796872596.7432 6054 e45d764ca3106a3b97981c535c73191b "pdflatex"
+  "project-report.bbl" 1796872595.97122 2515 5a3c615d04732d182bac53d76a837ce0 "bibtex project-report"
+  "project-report.out" 1796872596.7432 2824 261ba168e39d789146258112de4f2c89 "pdflatex"
+  "project-report.tex" 1796872591.97133 107358 28ad85382e3615baaa51933e1a34924d ""
+  "repeated-timings.pdf" 1796870410.97834 11531 993f4ff88cd617c3622d1750ec7be9a7 ""
   (generated)
   "project-report.aux"
   "project-report.log"

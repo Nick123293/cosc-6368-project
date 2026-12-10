@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> None:
         help="number of visible CUDA GPUs to use, with 128 samples per GPU (default: %(default)s)",
     )
     parser.add_argument(
-        "--repetitions", type=int, default=3,
+        "--repetitions", type=int, default=5,
         help="number of trials per method (default: %(default)s)",
     )
     parser.add_argument(
